@@ -29,13 +29,19 @@ Client สำหรับเกม PlaceId **120105249098353** ("Glue sea 4.9") 
 | `docs/survey/` | survey 6 ไฟล์ (หลักฐานทุก path/channel) |
 | `docs/capabilities.md` | สรุปทำอะไรได้/เสี่ยงแค่ไหน |
 
-## ใช้งาน
+## Loadstring
 
 ```lua
--- ในเกม (executor) — ต้อง host ไฟล์ที่ GitHub ก่อน
--- URL นี้เป็นชื่อ repo ชั่วคราว (ยังไม่ได้สร้าง) — ตั้ง getgenv().GLUESEA_BASE ทับได้
 loadstring(game:HttpGet("https://raw.githubusercontent.com/Yangkai1545/gluesea-loadstring-client/main/bootstrap.lua"))()
+```
 
+- repo: **Yangkai1545/gluesea-loadstring-client** (public, branch `main`)
+- ไฟล์ที่ bootstrap โหลดต่อ: `fusion-0.3-bundle.lua` → `datafeed.lua` → `gamedata.lua` → `ui_lib.lua` → `main.lua`
+- เปิด/ปิด panel: **F2** · unload: `getgenv().GlueSeaClient.Unload()`
+
+## ใช้งานแบบ dev
+
+```lua
 -- dev: อ่านไฟล์ local ตรง ๆ (ถ้า executor อ่าน path ได้)
 getgenv().GLUESEA_DEV_DIR = "C:/decay/gluesea-client/"
 loadstring(readfile("C:/decay/gluesea-client/bootstrap.lua"))()
