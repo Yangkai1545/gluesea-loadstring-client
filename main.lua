@@ -159,10 +159,31 @@ end
 -------------------------------------------------------------------------------
 -- UI shell
 -------------------------------------------------------------------------------
+-- host ScreenGui: ui_lib only creates a ScreenGui object, it does not parent it
+-- (createWindow's Parent must be supplied by the caller)
+local function createHostGui()
+	local gui = Instance.new("ScreenGui")
+	gui.Name = CONFIG.PANEL_NAME
+	gui.ResetOnSpawn = false
+	gui.IgnoreGuiInset = true
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	gui.DisplayOrder = 100
+	local ok = pcall(function()
+		gui.Parent = (type(gethui) == "function" and gethui()) or game:GetService("CoreGui")
+	end)
+	if not ok or gui.Parent == nil then
+		gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+	end
+	return gui
+end
+
+local hostGui = createHostGui()
 local Window = Library:CreateWindow({
 	Title = CONFIG.PANEL_NAME,
 	Subtitle = CONFIG.PANEL_SUBTITLE,
+	Parent = hostGui,
 })
+print(string.format("[gluesea] ui ready (place %s) - F2 toggles", tostring(game.PlaceId)))
 
 local VisualsTab = Window:AddTab({ Name = "Visuals", Icon = "Eye" })
 local WorldTab = Window:AddTab({ Name = "World", Icon = "Map" })
@@ -1337,6 +1358,9 @@ local function unload()
 	end
 	pcall(function()
 		Window:Destroy()
+	end)
+	pcall(function()
+		hostGui:Destroy()
 	end)
 	pcall(function()
 		espGui:Destroy()

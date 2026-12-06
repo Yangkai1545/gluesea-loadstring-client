@@ -38,6 +38,8 @@ if type(devDir) == "string" and devDir ~= "" and devDir:sub(-1) ~= "/" then
 end
 
 -- single-instance guard -------------------------------------------------------
+print("[gluesea] bootstrap start (" .. tostring(game.PlaceId) .. ")")
+
 local previous = genv and genv().GlueSeaClient
 if previous and type(previous.Unload) == "function" then
 	pcall(previous.Unload)
@@ -104,4 +106,5 @@ if genv then
 	genv().GlueSeaBase = base
 end
 
+print("[gluesea] loaded" .. (devDir and " (dev dir)" or " (github)"))
 return client

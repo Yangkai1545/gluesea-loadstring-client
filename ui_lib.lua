@@ -282,7 +282,7 @@ function Library:CreateWindow(opts)
 	local ownsGui = false
 	if gui == nil then
 		gui = scope:New("ScreenGui")({
-			Name = "decayclient",
+			Name = "gluesea",
 			ResetOnSpawn = false,
 			IgnoreGuiInset = true,
 			ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
