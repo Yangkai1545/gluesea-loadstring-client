@@ -99,6 +99,10 @@ local Options = {
 	attackPriority = "Closest",
 	attackKeys = "Auto",
 	autoEquip = true,
+	fly = false,
+	flySpeed = 60,
+	autoTravel = false,
+	travelRange = 300,
 	-- utility
 	hideGameUi = false,
 	lowSpec = false,
@@ -657,6 +661,90 @@ local function updateRadar()
 end
 
 -------------------------------------------------------------------------------
+-- movement: fly / auto travel (client physics; server checks are unknown)
+-------------------------------------------------------------------------------
+local function characterRoot()
+	local character = LocalPlayer.Character
+	return character and character:FindFirstChild("HumanoidRootPart") or nil
+end
+
+local function stopFly()
+	if State.flyBody then
+		pcall(function()
+			State.flyBody:Destroy()
+		end)
+		State.flyBody = nil
+	end
+	local character = LocalPlayer.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if humanoid then
+		pcall(function()
+			humanoid.PlatformStand = false
+		end)
+	end
+end
+
+local function updateFly()
+	local root = characterRoot()
+	if not root then
+		stopFly()
+		return
+	end
+	if not State.flyBody or State.flyBody.Parent == nil then
+		local body = Instance.new("BodyVelocity")
+		body.Name = "GlueSeaFly"
+		body.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+		body.P = 1250
+		body.Velocity = Vector3.new(0, 0, 0)
+		body.Parent = root
+		State.flyBody = body
+		local humanoid = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+		if humanoid then
+			pcall(function()
+				humanoid.PlatformStand = true
+			end)
+		end
+	end
+	local velocity = Vector3.new(0, 0, 0)
+	local camera = Workspace.CurrentCamera
+	local travel = State.travelTarget
+	if travel and Options.autoTravel then
+		local delta = travel - root.Position
+		if delta.Magnitude > 4 then
+			velocity = delta.Unit * Options.flySpeed
+		else
+			State.travelTarget = nil
+		end
+	elseif camera then
+		local forward = camera.CFrame.LookVector
+		local right = camera.CFrame.RightVector
+		local move = Vector3.new(0, 0, 0)
+		if UserInputService:IsKeyDown(Enum.KeyCode.W) then
+			move = move + forward
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.S) then
+			move = move - forward
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.D) then
+			move = move + right
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.A) then
+			move = move - right
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.Space) then
+			move = move + Vector3.new(0, 1, 0)
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) or UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then
+			move = move - Vector3.new(0, 1, 0)
+		end
+		if move.Magnitude > 0 then
+			velocity = move.Unit * Options.flySpeed
+		end
+	end
+	State.flyBody.Velocity = velocity
+end
+
+-------------------------------------------------------------------------------
 -- World tab
 -------------------------------------------------------------------------------
 local teleportOffset = true
@@ -794,6 +882,18 @@ toggle(WorldTab, "Fullbright", "fullbright", function(value)
 		State.lightingBackup = nil
 	end
 end)
+
+State.flyToggle = toggle(WorldTab, "Fly", "fly", function(value)
+	if value then
+		Window:Notify({ Title = "Fly", Text = "client physics - server may reject", Color = COLORS.player })
+	else
+		State.travelTarget = nil
+		stopFly()
+	end
+end)
+slider(WorldTab, "Fly speed", "flySpeed", 10, 250, 5, "")
+toggle(WorldTab, "Auto travel to target", "autoTravel")
+slider(WorldTab, "Travel scan range", "travelRange", 50, 800, 25, "m")
 
 -------------------------------------------------------------------------------
 -- Combat tab
@@ -983,6 +1083,24 @@ local function attemptAttack()
 			return
 		end
 		d.target = string.format("%s %s %.0fm", target.kind, target.root.Parent and target.root.Parent.Name or "?", target.distance)
+		if Options.autoTravel and target.distance > Options.attackRange then
+			if target.distance <= Options.travelRange then
+				State.travelTarget = target.root.Position
+				if not Options.fly then
+					Options.fly = true
+					if State.flyToggle then
+						pcall(function()
+							State.flyToggle:Set(true)
+						end)
+					end
+				end
+				d.ready = "travelling"
+				return
+			end
+			d.ready = "too far (" .. Options.travelRange .. "m)"
+			return
+		end
+		State.travelTarget = nil
 		local aim = aimAt(target.root)
 		local keys = pickKeys(kind, name, tool)
 		d.skills = #keys > 0 and table.concat(keys, ",") or "no skills"
@@ -1356,6 +1474,12 @@ bind(RunService, "Heartbeat", function(delta)
 		end
 	end
 
+	if Options.fly then
+		pcall(updateFly)
+	elseif State.flyBody then
+		stopFly()
+	end
+
 	espAccumulator += delta
 	if espAccumulator >= 0.08 then
 		espAccumulator = 0
@@ -1455,6 +1579,7 @@ local function unload()
 			LocalPlayer:SetAttribute("LowSpec", false)
 		end)
 	end
+	stopFly()
 	pcall(function()
 		Window:Destroy()
 	end)

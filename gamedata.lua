@@ -216,6 +216,61 @@ local function cooldownValue(item, key)
 	return nil
 end
 
+-- the game's own per-tool skill metadata: ReplicatedStorage.<Kind>SkillInfo/<tool>
+-- (resolveSword/resolveMelee/resolveFruit in the game's SkillPanel)
+function GameData.skillEntry(kind, tool)
+	if typeof(tool) ~= "Instance" then
+		return nil
+	end
+	local folderName = kind == "Fruit" and "FruitSkillInfo"
+		or (kind == "Sword" and "SwordSkillInfo" or "MeleeSkillInfo")
+	local folder = ReplicatedStorage:FindFirstChild(folderName)
+	if not folder then
+		return nil
+	end
+	local candidates = {
+		tool:GetAttribute(kind == "Fruit" and "FruitName" or "Swordname"),
+		tool.Name,
+		(string.gsub(tool.Name, " Fruit$", "")),
+	}
+	for _, candidate in ipairs(candidates) do
+		if type(candidate) == "string" and candidate ~= "" then
+			local entry = folder:FindFirstChild(candidate)
+			if not entry then
+				local alias = folder:GetAttribute("Alias_" .. candidate)
+				if type(alias) == "string" then
+					entry = folder:FindFirstChild(alias)
+				end
+			end
+			if entry then
+				return entry
+			end
+		end
+	end
+	return nil
+end
+
+function GameData.skillsForTool(kind, tool)
+	local entry = GameData.skillEntry(kind, tool)
+	local out = {}
+	if not entry then
+		return out
+	end
+	local keys = entry:GetAttribute("Keys")
+	if type(keys) ~= "string" then
+		return out
+	end
+	for _, key in ipairs(GameData.SKILL_KEYS) do
+		if string.find(keys, key, 1, true) then
+			out[key] = {
+				Name = entry:GetAttribute("Name_" .. key) or key,
+				Cooldown = entry:GetAttribute("CD_" .. key),
+			}
+		end
+	end
+	return out
+end
+
 function GameData.cooldownRemaining(item, key)
 	local v = cooldownValue(item, key)
 	if not v then

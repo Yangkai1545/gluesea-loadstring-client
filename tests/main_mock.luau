@@ -71,6 +71,7 @@ local Color3 = {
 	fromHex = function(hex) return { Hex = hex } end,
 	fromRGB = function(r, g, b) return { R = r, G = g, B = b } end,
 }
+local UserInputServiceStub = { IsKeyDown = function() return false end }
 local Enum = {
 	Font = { GothamBold = "GothamBold", Gotham = "Gotham" },
 	HighlightDepthMode = { AlwaysOnTop = "AlwaysOnTop" },
@@ -619,6 +620,7 @@ local game = {
 		if serviceName == "TeleportService" then return TeleportService end
 		if serviceName == "HttpService" then return HttpService end
 		if serviceName == "CoreGui" then return CoreGui end
+		if serviceName == "UserInputService" then return UserInputServiceStub end
 		return newInstance(serviceName)
 	end,
 }
@@ -645,6 +647,7 @@ local Context = {
 	CFrame = CFrame,
 	Color3 = Color3,
 	Enum = Enum,
+	UserInputService = UserInputServiceStub,
 	Players = Players,
 	Player = Player,
 	Character = Character,
