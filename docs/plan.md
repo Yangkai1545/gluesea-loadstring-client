@@ -62,3 +62,4 @@
 | 2026-12-06 | "ลุยยาว" | เขียน P0–P6 จบใน session เดียว: reuse ui_lib/usion/datafeed จาก decayclient, gamedata อ่าน Config จริงตอนรัน, combat ใช้ Networks:Send + CD_* | ทุก path มีหลักฐานใน survey; ไม่แตะ 🔴 list; เทสต์ offline ผ่าน |
 | 2026-12-06 | ไม่ทำ packet tap (debug.getupvalue) ใน v1 | Intel ใช้ channel list + feed + replica แทน (read-only, ไม่เสี่ยงฆ่า handler เกม) | Networks.Connect เก็บ handler 1 ตัว/ชื่อ — tap ต้องทดสอบสดก่อน |
 | 2026-12-06 | icon mapping | ใช้เฉพาะ icon ที่มีใน ui_lib (Eye/Map/Crosshair/Settings/Activity) | ICONS ไม่มี Globe/Swords/Wrench/Radar |
+| 2026-12-06 | combat v2 | ใช้ผล research 4 ไฟล์ (cast paths / timing / protocol / prior art): เปลี่ยน scheduler เป็น event/frame-based, คีย์จาก SkillInfo, CD absolute epoch + tol 0.15, buffer + combo queue, auto-face, M1 weave | หลักฐาน: c01-c04 ใน docs/research/combat/; ตัวเก่าติ๊ก 0.2s + gate ปัดตกเงียบ (InFairZone/SpeedCap) |
