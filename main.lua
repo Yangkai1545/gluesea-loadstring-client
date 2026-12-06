@@ -167,12 +167,16 @@ local function createHostGui()
 	gui.ResetOnSpawn = false
 	gui.IgnoreGuiInset = true
 	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-	gui.DisplayOrder = 100
+	gui.DisplayOrder = 250
+	-- PlayerGui first: it always renders for the local player. gethui()/CoreGui
+	-- containers differ per executor and can sit inside a hidden folder.
 	local ok = pcall(function()
-		gui.Parent = (type(gethui) == "function" and gethui()) or game:GetService("CoreGui")
+		gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
 	end)
 	if not ok or gui.Parent == nil then
-		gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+		pcall(function()
+			gui.Parent = (type(gethui) == "function" and gethui()) or game:GetService("CoreGui")
+		end)
 	end
 	return gui
 end
@@ -183,7 +187,7 @@ local Window = Library:CreateWindow({
 	Subtitle = CONFIG.PANEL_SUBTITLE,
 	Parent = hostGui,
 })
-print(string.format("[gluesea] ui ready (place %s) - F2 toggles", tostring(game.PlaceId)))
+print(string.format("[gluesea] ui ready (place %s, host %s) - F2 toggles", tostring(game.PlaceId), hostGui:GetFullName()))
 
 local VisualsTab = Window:AddTab({ Name = "Visuals", Icon = "Eye" })
 local WorldTab = Window:AddTab({ Name = "World", Icon = "Map" })
@@ -1375,7 +1379,7 @@ if genv then
 		Unload = unload,
 		Options = Options,
 		Window = Window,
-		Version = "0.1.0",
+		Version = "0.2.0",
 	}
 end
 

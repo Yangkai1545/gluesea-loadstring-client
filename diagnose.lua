@@ -51,12 +51,12 @@ local function scan(root, label)
 		return
 	end
 	local hits = {}
-	for _, gui in ipairs(root:GetChildren()) do
-		if gui:IsA("ScreenGui") then
-			table.insert(hits, string.format("%s(enabled=%s order=%s)", gui.Name, tostring(gui.Enabled), tostring(gui.DisplayOrder)))
+	for _, gui in ipairs(root:GetDescendants()) do
+		if gui:IsA("ScreenGui") and (string.find(string.lower(gui.Name), "gluesea", 1, true) or gui.Name == "decayclient") then
+			table.insert(hits, string.format("%s(enabled=%s order=%s)", gui:GetFullName(), tostring(gui.Enabled), tostring(gui.DisplayOrder)))
 		end
 	end
-	line(label .. ": " .. (next(hits) and table.concat(hits, ", ") or "<empty>"))
+	line(label .. " gluesea gui: " .. (next(hits) and table.concat(hits, ", ") or "<not found>"))
 end
 
 pcall(function()
