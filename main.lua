@@ -41,13 +41,6 @@ if type(Library) ~= "table" or type(GameData) ~= "table" then
 end
 
 local Networks = GameData.networks()
-local function send(channel, payload)
-	if type(Networks) ~= "table" or type(Networks.Send) ~= "function" then
-		return false, "Networks module unavailable"
-	end
-	local ok, err = pcall(Networks.Send, channel, payload)
-	return ok, err
-end
 
 -- theme mirrors ui_lib --------------------------------------------------------
 local COLORS = {
@@ -64,16 +57,63 @@ local State = {
 	esp = {},          -- [Instance] = { billboard = BillboardGui, highlight = Highlight, kind = string }
 	miscHighlights = {},
 	connections = {},
+	charConnections = {},
 	uiHidden = {},
 	lightingBackup = nil,
 	noclip = false,
 	lastAttack = 0,
 	dirty = false,
 	forceCast = false,
-	combat = { tool = "-", kind = "-", info = "-", gate = "-", target = "-", ready = "-", last = "-", err = "-", net = "-", hit = "-" },
-	cast = { queue = {}, localUntil = {}, target = nil, targetAt = 0, nextAt = 0, probe = nil },
+	combat = {
+		tool = "-",
+		kind = "-",
+		info = "-",
+		gate = "-",
+		target = "-",
+		ready = "-",
+		last = "-",
+		err = "-",
+		net = (type(Networks) == "table" and type(Networks.Send) == "function") and "ok" or "missing",
+		hit = "-",
+	},
+	cast = {
+		queue = {},
+		localUntil = {},
+		target = nil,
+		targetAt = 0,
+		lockUntil = 0,
+		nextAt = 0,
+		m1At = 0,
+		m1NextAt = 0,
+		faceAt = 0,
+		equipAt = 0,
+		lastSendAt = 0,
+		lastTool = nil,
+		bufferUntil = 0,
+		inTick = false,
+		probe = nil,
+		probes = {},
+	},
 	flyBody = nil,
 }
+
+local function ensureNetworks()
+	if type(Networks) ~= "table" or type(Networks.Send) ~= "function" then
+		Networks = GameData.networks()
+	end
+	local available = type(Networks) == "table" and type(Networks.Send) == "function"
+	State.combat.net = available and "ok" or "missing"
+	return available
+end
+
+local function send(channel, payload)
+	if not ensureNetworks() then
+		return false, "Networks module unavailable"
+	end
+	local ok, err = pcall(Networks.Send, channel, payload)
+	State.combat.net = ok and "ok" or "err"
+	return ok, err
+end
 
 local Options = {
 	-- visuals
@@ -905,14 +945,63 @@ slider(WorldTab, "Travel scan range", "travelRange", 50, 800, 25, "m")
 -- Combat tab
 -------------------------------------------------------------------------------
 local attackModeSelect, attackPrioritySelect, attackKeySelect
+local combatTick
+
+local CD_TOL = 0.15
+local MIN_SEND_GAP = 0.03
+local PROBE_WINDOW = 0.85
+local MAX_PROBES = 6
 
 local function equippedTool()
 	local character = LocalPlayer.Character
 	return character and character:FindFirstChildOfClass("Tool") or nil
 end
 
-local function candidateTargets(myPos)
+local function serverNow()
+	local ok, t = pcall(function()
+		return Workspace:GetServerTimeNow()
+	end)
+	return ok and type(t) == "number" and t or os.time()
+end
+
+local function measuredPingSeconds()
+	local ok, ms = pcall(function()
+		local network = Stats:FindFirstChild("Network")
+		local serverStats = network and network:FindFirstChild("ServerStatsItem")
+		local item = serverStats and serverStats:FindFirstChild("Data Ping")
+		return item and item:GetValue() or 0
+	end)
+	if ok and type(ms) == "number" and ms > 1 then
+		return ms / 1000
+	end
+	return 0
+end
+
+local function localLockDuration()
+	local pingSec = measuredPingSeconds()
+	if pingSec <= 0 then
+		-- Studio / offline fixture: keep short so rapid harness tests are not throttled
+		return 0.06
+	end
+	return math.clamp(pingSec * 1.25 + 0.08, 0.14, 0.40)
+end
+
+local function isFiniteVector(v)
+	return typeof(v) == "Vector3"
+		and v.X == v.X and v.Y == v.Y and v.Z == v.Z
+		and math.abs(v.X) < 1e7 and math.abs(v.Y) < 1e7 and math.abs(v.Z) < 1e7
+end
+
+local function scanRadiusMeters()
+	if Options.autoTravel then
+		return math.max(Options.attackRange, Options.travelRange)
+	end
+	return Options.attackRange
+end
+
+local function candidateTargets(myPos, maxMeters)
 	local targets = {}
+	local limit = maxMeters or scanRadiusMeters()
 	if Options.attackPlayers then
 		for _, player in ipairs(Players:GetPlayers()) do
 			if player ~= LocalPlayer then
@@ -921,7 +1010,7 @@ local function candidateTargets(myPos)
 				local root = character and character:FindFirstChild("HumanoidRootPart")
 				if humanoid and root and humanoid.Health > 0 then
 					local distance = GameData.meters((root.Position - myPos).Magnitude)
-					if distance <= Options.attackRange then
+					if distance <= limit then
 						targets[#targets + 1] = {
 							root = root,
 							humanoid = humanoid,
@@ -942,7 +1031,7 @@ local function candidateTargets(myPos)
 				local root = model:FindFirstChild("HumanoidRootPart")
 				if humanoid and root and humanoid.Health > 0 then
 					local distance = GameData.meters((root.Position - myPos).Magnitude)
-					if distance <= Options.attackRange then
+					if distance <= limit then
 						targets[#targets + 1] = {
 							root = root,
 							humanoid = humanoid,
@@ -964,7 +1053,8 @@ local function pickTarget(targets)
 	local chosen = targets[1]
 	for _, target in ipairs(targets) do
 		if Options.attackPriority == "Lowest HP" then
-			if target.humanoid.Health < chosen.humanoid.Health then
+			if target.humanoid.Health < chosen.humanoid.Health
+				or (target.humanoid.Health == chosen.humanoid.Health and target.distance < chosen.distance) then
 				chosen = target
 			end
 		elseif target.distance < chosen.distance then
@@ -974,21 +1064,88 @@ local function pickTarget(targets)
 	return chosen
 end
 
-local function aimAt(root)
+local function isTargetAliveAndAllowed(target, myPos, limit)
+	if not target or not target.root or not target.humanoid then
+		return false
+	end
+	if target.root.Parent == nil or target.humanoid.Parent == nil then
+		return false
+	end
+	if target.humanoid.Health <= 0 then
+		return false
+	end
+	if target.kind == "player" and not Options.attackPlayers then
+		return false
+	end
+	if target.kind == "monster" and not Options.attackMonsters then
+		return false
+	end
+	target.distance = GameData.meters((target.root.Position - myPos).Magnitude)
+	return target.distance <= limit
+end
+
+local function shouldSwitchTarget(current, candidate)
+	if not candidate then
+		return false
+	end
+	if not current then
+		return true
+	end
+	if candidate.root == current.root then
+		return false
+	end
+	-- prefer a target already inside attack range over one that requires travel
+	if current.distance > Options.attackRange and candidate.distance <= Options.attackRange then
+		return true
+	end
+	if Options.attackPriority == "Lowest HP" then
+		return candidate.humanoid.Health < current.humanoid.Health * 0.9
+	end
+	return candidate.distance < current.distance * 0.85
+end
+
+local function aimAt(root, myPos)
 	local position = root.Position
 	local ok, velocity = pcall(function()
 		return root.AssemblyLinearVelocity
 	end)
-	if ok and velocity then
-		position = position + velocity * 0.12
+	if ok and isFiniteVector(velocity) and velocity.Magnitude >= 0.5 then
+		local distStuds = myPos and (position - myPos).Magnitude or 40
+		if distStuds >= 8 then
+			local leadTime = math.clamp(distStuds / 280, 0.04, 0.12)
+			local lead = velocity * leadTime
+			if lead.Magnitude > 12 then
+				lead = lead.Unit * 12
+			end
+			local led = position + lead
+			if isFiniteVector(led) then
+				position = led
+			end
+		end
 	end
 	return position
 end
 
-local CD_TOL = 0.15
+local function facePosition(root, aimPos)
+	if not root or not isFiniteVector(aimPos) then
+		return
+	end
+	local aimHorizontal = Vector3.new(aimPos.X, root.Position.Y, aimPos.Z)
+	if (aimHorizontal - root.Position).Magnitude > 0.1 then
+		pcall(function()
+			root.CFrame = CFrame.lookAt(root.Position, aimHorizontal)
+		end)
+	end
+end
 
 local function classifyTool(tool)
-	if tool:GetAttribute("IsFruit") == true and tool:GetAttribute("RawFruit") ~= true then
+	if typeof(tool) ~= "Instance" or not tool:IsA("Tool") then
+		return nil
+	end
+	if tool:GetAttribute("RawFruit") == true then
+		return nil
+	end
+	if tool:GetAttribute("IsFruit") == true then
 		return "Fruit"
 	end
 	if tool:GetAttribute("IsSword") == true then
@@ -997,17 +1154,46 @@ local function classifyTool(tool)
 	if tool:GetAttribute("isCombat") == true then
 		return "Melee"
 	end
+	if type(GameData.toolInfo) == "function" then
+		local ok, kind = pcall(GameData.toolInfo, tool)
+		if ok and kind then
+			return kind
+		end
+	end
 	return nil
 end
 
 local function resolveInfo(kind, tool)
 	if GameData.skillEntry then
-		local entry = GameData.skillEntry(kind, tool)
-		if entry then
+		local ok, entry = pcall(GameData.skillEntry, kind, tool)
+		if ok and entry then
 			return entry
 		end
 	end
 	return nil
+end
+
+local function resolveEntryName(kind, tool, info)
+	if info then
+		return info.Name
+	end
+	if kind == "Fruit" then
+		local attr = tool:GetAttribute("FruitName")
+		if type(attr) == "string" and attr ~= "" then
+			return attr
+		end
+	elseif kind == "Sword" then
+		local attr = tool:GetAttribute("Swordname") or tool:GetAttribute("SwordName")
+		if type(attr) == "string" and attr ~= "" then
+			return attr
+		end
+	elseif kind == "Melee" then
+		local attr = tool:GetAttribute("MeleeName") or tool:GetAttribute("CombatName")
+		if type(attr) == "string" and attr ~= "" then
+			return attr
+		end
+	end
+	return tool.Name
 end
 
 local function infoKeys(info)
@@ -1023,17 +1209,34 @@ local function infoKeys(info)
 	return keys
 end
 
-local function cdLeft(entryName, key)
-	local value = LocalPlayer:GetAttribute("CD_" .. entryName .. "_" .. key)
+local function cdAttrNameFor(entryName, key)
+	return "CD_" .. tostring(entryName) .. "_" .. tostring(key)
+end
+
+local function cdLeft(entryName, key, tool)
+	local nowSrv = serverNow()
+	local value = LocalPlayer:GetAttribute(cdAttrNameFor(entryName, key))
+	if type(value) ~= "number" and tool then
+		if tool.Name ~= entryName then
+			value = LocalPlayer:GetAttribute(cdAttrNameFor(tool.Name, key))
+		end
+		if type(value) ~= "number" then
+			local stripped = (string.gsub(tool.Name, " Fruit$", ""))
+			if stripped ~= entryName and stripped ~= tool.Name then
+				value = LocalPlayer:GetAttribute(cdAttrNameFor(stripped, key))
+			end
+		end
+	end
 	if type(value) ~= "number" then
 		return 0
 	end
-	return value - Workspace:GetServerTimeNow()
+	return value - nowSrv
 end
 
-local function skillMaxMeters(kind, toolName, key)
+local function skillMaxMeters(kind, toolName, key, entryName)
 	if kind == "Fruit" then
-		local range = GameData.skillRange("Fruit", toolName, key)
+		local range = (entryName and GameData.skillRange("Fruit", entryName, key))
+			or GameData.skillRange("Fruit", toolName, key)
 		if range then
 			local studs = math.max((range.Range or 0) + (range.Radius or 0), range.Radius or 0)
 			if studs > 0 then
@@ -1044,39 +1247,50 @@ local function skillMaxMeters(kind, toolName, key)
 	return Options.attackRange
 end
 
+-- returns: ok, toolOrReason, kind, isTransient
 local function attackGate()
 	local character = LocalPlayer.Character
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 	if not humanoid or humanoid.Health <= 0 then
-		return false, "dead"
+		return false, "dead", nil, false
 	end
 	local tool = character:FindFirstChildOfClass("Tool")
 	local kind = tool and classifyTool(tool)
 	if not tool or not kind then
-		return false, "no skill tool"
+		return false, "no skill tool", nil, true
 	end
 	if tool.Parent ~= character then
-		return false, "tool not in character"
+		return false, "tool not in character", nil, true
+	end
+	if Options.attackMode ~= "Auto" and kind ~= Options.attackMode then
+		return false, "mode mismatch (" .. kind .. ")", nil, true
 	end
 	if character:GetAttribute("SpeedCap") == 0 then
-		return false, "action lock (SpeedCap)"
+		return false, "action lock (SpeedCap)", nil, true
 	end
-	if LocalPlayer:GetAttribute("Flight") == true or character:GetAttribute("YukiFlying") == true then
-		return false, "flying"
+	if LocalPlayer:GetAttribute("Flight") == true
+		or character:GetAttribute("Flight") == true
+		or character:GetAttribute("YukiFlying") == true then
+		return false, "flying", nil, false
 	end
-	if LocalPlayer:GetAttribute("InFairZone") == true or character:GetAttribute("InFairZone") == true then
-		return false, "fair zone"
+	if LocalPlayer:GetAttribute("InFairZone") == true
+		or character:GetAttribute("InFairZone") == true then
+		return false, "fair zone", nil, false
 	end
 	local okBoat, onBoat = pcall(function()
 		return Networks and Networks.IsOnBoat and Networks.IsOnBoat(LocalPlayer)
 	end)
 	if okBoat and onBoat then
-		return false, "on boat"
+		return false, "on boat", nil, false
 	end
-	return true, tool, kind
+	return true, tool, kind, false
 end
 
-local function equipMatchingTool()
+local function equipMatchingTool(forceNow)
+	local now = os.clock()
+	if not forceNow and now - (State.cast.equipAt or 0) < 0.2 then
+		return nil
+	end
 	local character = LocalPlayer.Character
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 	local backpack = LocalPlayer:FindFirstChild("Backpack")
@@ -1087,6 +1301,7 @@ local function equipMatchingTool()
 		if item:IsA("Tool") then
 			local kind = classifyTool(item)
 			if kind and (Options.attackMode == "Auto" or Options.attackMode == kind) then
+				State.cast.equipAt = now
 				pcall(function()
 					humanoid:EquipTool(item)
 				end)
@@ -1095,12 +1310,97 @@ local function equipMatchingTool()
 			end
 		end
 	end
+	State.cast.equipAt = now
 	return nil
+end
+
+local function recordProbe(target, channel, key, cdAttr, cdBefore)
+	if not target or not target.humanoid then
+		return
+	end
+	local name = (target.root and target.root.Parent and target.root.Parent.Name) or "?"
+	local probe = {
+		humanoid = target.humanoid,
+		name = name,
+		health = target.humanoid.Health,
+		minHealth = target.humanoid.Health,
+		at = os.clock(),
+		channel = channel,
+		key = key,
+		cdAttr = cdAttr,
+		cdBefore = cdBefore,
+		cdAck = false,
+		hitReported = false,
+	}
+	State.cast.probe = probe
+	local probes = State.cast.probes
+	probes[#probes + 1] = probe
+	while #probes > MAX_PROBES do
+		table.remove(probes, 1)
+	end
+end
+
+local function updateProbes(now)
+	local probes = State.cast.probes
+	if #probes == 0 then
+		return
+	end
+	local d = State.combat
+	local nowSrv = serverNow()
+	for i = #probes, 1, -1 do
+		local probe = probes[i]
+		if probe.cdAttr and not probe.cdAck then
+			local curCd = LocalPlayer:GetAttribute(probe.cdAttr)
+			if type(curCd) == "number" and curCd ~= probe.cdBefore and curCd > nowSrv then
+				probe.cdAck = true
+			end
+		end
+
+		local alive = probe.humanoid ~= nil and probe.humanoid.Parent ~= nil
+		if alive then
+			local current = probe.humanoid.Health
+			if current < probe.minHealth then
+				probe.minHealth = current
+			end
+			local delta = probe.health - probe.minHealth
+			if delta > 0 then
+				d.hit = string.format("%s -%.0f", probe.name, delta)
+				probe.hitReported = true
+			end
+			if current <= 0 or (now - probe.at >= PROBE_WINDOW) then
+				if not probe.hitReported then
+					if probe.cdAck then
+						d.hit = string.format("no damage (cd ok: %s)", probe.name)
+					elseif probe.cdAttr ~= nil then
+						d.hit = string.format("no damage (no cd: %s)", probe.name)
+					else
+						d.hit = string.format("no damage (%s)", probe.name)
+					end
+				end
+				if State.cast.probe == probe then
+					State.cast.probe = nil
+				end
+				table.remove(probes, i)
+			end
+		else
+			local delta = probe.health - probe.minHealth
+			if delta > 0 then
+				d.hit = string.format("%s -%.0f", probe.name, delta)
+			else
+				d.hit = probe.name .. " gone"
+			end
+			if State.cast.probe == probe then
+				State.cast.probe = nil
+			end
+			table.remove(probes, i)
+		end
+	end
 end
 
 local function castSkill(kind, tool, key, aim)
 	local channel = kind == "Fruit" and "FruitCast" or (kind == "Sword" and "SwordCast" or "MeleeCast")
 	local payload = { Skill = key, MouseHit = aim }
+	-- verified from game dump: SwordCast and FruitCast both use field "Fruit"; MeleeCast uses "Melee"
 	payload[kind == "Melee" and "Melee" or "Fruit"] = tool.Name
 	local ok, err = send(channel, payload)
 	local d = State.combat
@@ -1109,24 +1409,60 @@ local function castSkill(kind, tool, key, aim)
 		d.err = tostring(err)
 	else
 		d.err = "-"
-		State.cast.localUntil[key] = os.clock() + 0.06
+		local now = os.clock()
+		State.cast.lastSendAt = now
+		State.cast.localUntil[key] = now + localLockDuration()
 	end
-	return ok
+	return ok, channel
 end
 
 local function castM1(kind, tool, aim)
+	local channel, ok, err
 	if kind == "Sword" then
-		return send("Sword", tool.Name)
+		channel = "Sword"
+		ok, err = send(channel, tool.Name)
 	elseif kind == "Melee" then
-		return send("Combat", tool.Name)
+		channel = "Combat"
+		ok, err = send(channel, tool.Name)
+	else
+		channel = "FruitCast"
+		ok, err = send(channel, { Skill = "M1", Fruit = tool.Name, MouseHit = aim })
 	end
-	return send("FruitCast", { Skill = "M1", Fruit = tool.Name, MouseHit = aim })
+	local d = State.combat
+	d.last = string.format("%s %s M1", ok and "OK" or "FAIL", channel)
+	if not ok then
+		d.err = tostring(err)
+	else
+		d.err = "-"
+		State.cast.lastSendAt = os.clock()
+	end
+	return ok, channel
 end
 
-local function buildQueue(tool, kind, info, target)
+local function isSkillReadyNow(kind, tool, entryName, key, target, now, bypassLocalLock)
+	if Options.attackKeys ~= "Auto" and Options.attackKeys ~= key then
+		return false
+	end
+	if cdLeft(entryName, key, tool) > CD_TOL then
+		return false
+	end
+	if not bypassLocalLock then
+		local localUntil = State.cast.localUntil[key] or 0
+		if now < localUntil then
+			return false
+		end
+	end
+	local maxMeters = skillMaxMeters(kind, tool.Name, key, entryName)
+	return target.distance <= maxMeters
+end
+
+local function buildQueue(tool, kind, info, entryName, target, bypassLocalLock)
 	local keys = infoKeys(info)
 	if #keys == 0 then
-		local fallback = GameData.skillsFor(kind, tool.Name)
+		local fallback = GameData.skillsFor(kind, entryName)
+		if next(fallback) == nil and entryName ~= tool.Name then
+			fallback = GameData.skillsFor(kind, tool.Name)
+		end
 		for _, key in ipairs(GameData.SKILL_KEYS) do
 			if fallback[key] then
 				keys[#keys + 1] = key
@@ -1136,22 +1472,16 @@ local function buildQueue(tool, kind, info, target)
 	if #keys == 0 and (kind == "Sword" or kind == "Melee") then
 		keys = { "Z" }
 	end
-	local entryName = info and info.Name or tool.Name
 	local list = {}
 	local now = os.clock()
 	for _, key in ipairs(keys) do
-		local allowed = Options.attackKeys == "Auto" or Options.attackKeys == key
-		local localUntil = State.cast.localUntil[key] or 0
-		if allowed and cdLeft(entryName, key) <= CD_TOL and now >= localUntil then
-			local maxMeters = skillMaxMeters(kind, tool.Name, key)
-			if target.distance <= maxMeters then
-				local damage = 0
-				if info then
-					local raw = info:GetAttribute("Dmg_" .. key)
-					damage = tonumber(raw) or 0
-				end
-				list[#list + 1] = { key = key, damage = damage }
+		if isSkillReadyNow(kind, tool, entryName, key, target, now, bypassLocalLock) then
+			local damage = 0
+			if info then
+				local raw = info:GetAttribute("Dmg_" .. key)
+				damage = tonumber(raw) or 0
 			end
+			list[#list + 1] = { key = key, damage = damage }
 		end
 	end
 	table.sort(list, function(a, b)
@@ -1167,72 +1497,114 @@ local function buildQueue(tool, kind, info, target)
 	return queue
 end
 
-local function combatTick()
+local function combatTickCore()
 	local d = State.combat
-	if not (Options.autoAttack or State.forceCast) then
+	local now = os.clock()
+	updateProbes(now)
+	ensureNetworks()
+
+	local buffered = State.forceCast or (State.cast.bufferUntil > 0 and now <= State.cast.bufferUntil)
+	if State.cast.bufferUntil > 0 and now > State.cast.bufferUntil then
+		State.cast.bufferUntil = 0
+		if not Options.autoAttack then
+			if d.gate ~= "ok" and d.gate ~= "-" then
+				d.err = d.gate
+			end
+			State.forceCast = false
+		end
+	end
+	if not (Options.autoAttack or buffered) then
 		return
 	end
-	local now = os.clock()
+
 	if Options.autoEquip then
 		local character = LocalPlayer.Character
 		local equipped = character and character:FindFirstChildOfClass("Tool")
-		if not equipped or not classifyTool(equipped) then
-			equipMatchingTool()
+		local eqKind = equipped and classifyTool(equipped) or nil
+		if not eqKind or (Options.attackMode ~= "Auto" and eqKind ~= Options.attackMode) then
+			equipMatchingTool(State.forceCast)
 		end
 	end
-	local gateOk, tool, kind = attackGate()
+
+	local gateOk, tool, kind, isTransient = attackGate()
 	if not gateOk then
 		d.gate = tostring(tool)
 		d.ready = tostring(tool)
-		if State.forceCast then
-			d.err = tostring(tool)
+		if not isTransient then
+			State.cast.queue = {}
+			if buffered then
+				d.err = tostring(tool)
+				State.forceCast = false
+				State.cast.bufferUntil = 0
+			end
+		else
+			-- transient lock (SpeedCap / tool equipping): preserve bufferUntil so cast fires immediately on unlock
 			State.forceCast = false
 		end
-		State.cast.queue = {}
 		return
 	end
-	local probe = State.cast.probe
-	if probe and now - probe.at >= 0.8 then
-		local current = probe.humanoid and probe.humanoid.Health or 0
-		local delta = probe.health - current
-		if delta > 0 then
-			d.hit = string.format("%s -%.0f", probe.name, delta)
-		elseif probe.humanoid == nil or probe.humanoid.Parent == nil then
-			d.hit = probe.name .. " gone"
-		else
-			d.hit = "no damage (" .. probe.name .. ")"
-		end
-		State.cast.probe = nil
+
+	if State.cast.lastTool ~= tool then
+		State.cast.lastTool = tool
+		State.cast.queue = {}
+		State.cast.localUntil = {}
 	end
+
 	d.gate = "ok"
 	d.tool = tool.Name
 	d.kind = tostring(kind)
 	local info = resolveInfo(kind, tool)
+	local entryName = resolveEntryName(kind, tool, info)
 	d.info = info and info.Name or "-"
+
+	local myPos = myPosition()
+	if not myPos then
+		return
+	end
+
+	local scanRange = scanRadiusMeters()
 	local target = State.cast.target
-	local targetAt = State.cast.targetAt or 0
-	if target and (target.root.Parent == nil or target.humanoid.Health <= 0) then
+	if target and not isTargetAliveAndAllowed(target, myPos, scanRange) then
 		target = nil
+		State.cast.target = nil
+		State.cast.queue = {}
 	end
-	if not target or now - targetAt > 0.35 then
-		local myPos = myPosition()
-		if not myPos then
-			return
+
+	local midCombo = (#State.cast.queue > 0) or (now < (State.cast.lockUntil or 0))
+	local needsScan = (target == nil) or (now - (State.cast.targetAt or 0) >= 0.15)
+	if needsScan then
+		local best = pickTarget(candidateTargets(myPos, scanRange))
+		State.cast.targetAt = now
+		if target == nil then
+			target = best
+			State.cast.target = target
+			State.cast.queue = {}
+		elseif best and (not midCombo or (target.distance > Options.attackRange and best.distance <= Options.attackRange)) then
+			if shouldSwitchTarget(target, best) then
+				target = best
+				State.cast.target = target
+				State.cast.queue = {}
+				State.cast.lockUntil = now + 0.35
+			end
 		end
-		target = pickTarget(candidateTargets(myPos))
-		State.cast.target, State.cast.targetAt = target, now
 	end
+
 	if not target then
-		d.target = "none in " .. Options.attackRange .. "m"
+		d.target = "none in " .. tostring(scanRange) .. "m"
 		d.ready = "-"
-		if State.forceCast then
+		State.travelTarget = nil
+		if buffered and not Options.autoAttack then
+			d.err = "no target in range"
 			State.forceCast = false
+			State.cast.bufferUntil = 0
 		end
 		return
 	end
+
 	d.target = string.format("%s %s %.0fm", target.kind, target.root.Parent and target.root.Parent.Name or "?", target.distance)
-	if Options.autoTravel and target.distance > Options.attackRange then
-		if target.distance <= Options.travelRange then
+
+	if target.distance > Options.attackRange then
+		if Options.autoTravel and target.distance <= Options.travelRange then
 			State.travelTarget = target.root.Position
 			if not Options.fly then
 				Options.fly = true
@@ -1245,45 +1617,173 @@ local function combatTick()
 			d.ready = "travelling"
 			return
 		end
-		d.ready = "too far (" .. Options.travelRange .. "m)"
+		d.ready = "out of range"
 		return
 	end
 	State.travelTarget = nil
+
 	local root = characterRoot()
-	if root and now - (State.cast.faceAt or 0) > 0.1 then
-		local aimHorizontal = Vector3.new(target.root.Position.X, root.Position.Y, target.root.Position.Z)
-		if (aimHorizontal - root.Position).Magnitude > 0.1 then
-			pcall(function()
-				root.CFrame = CFrame.lookAt(root.Position, aimHorizontal)
-			end)
-		end
+	if root and now - (State.cast.faceAt or 0) > 0.08 then
+		facePosition(root, target.root.Position)
 		State.cast.faceAt = now
 	end
-	local aim = aimAt(target.root)
+
+	-- enforce server rate-limit safety floor
+	if not State.forceCast and now - (State.cast.lastSendAt or 0) < MIN_SEND_GAP then
+		return
+	end
+
+	local bypassLocal = State.forceCast == true
 	local queue = State.cast.queue
+	-- prune stale front entries (CD started or target moved out of skill range)
+	while #queue > 0 do
+		if isSkillReadyNow(kind, tool, entryName, queue[1].key, target, now, bypassLocal) then
+			break
+		end
+		table.remove(queue, 1)
+	end
 	if #queue == 0 then
-		queue = buildQueue(tool, kind, info, target)
+		queue = buildQueue(tool, kind, info, entryName, target, bypassLocal)
 		State.cast.queue = queue
 	end
+
+	local comboDelaySec = math.max(MIN_SEND_GAP, (Options.comboDelayMs or 90) / 1000)
+	local canSendNow = bypassLocal or (now >= (State.cast.nextAt or 0))
+
 	if #queue > 0 then
-		if now >= (State.cast.nextAt or 0) then
+		if canSendNow then
 			local entry = table.remove(queue, 1)
-			State.cast.probe = { humanoid = target.humanoid, health = target.humanoid.Health, at = now, name = target.root.Parent and target.root.Parent.Name or "?" }
-			castSkill(kind, tool, entry.key, aim)
-			State.cast.nextAt = now + (Options.comboDelayMs or 90) / 1000
+			local aim = aimAt(target.root, root and root.Position or myPos)
+			if root then
+				facePosition(root, aim)
+				State.cast.faceAt = now
+			end
+			local cdAttr = cdAttrNameFor(entryName, entry.key)
+			local cdBefore = LocalPlayer:GetAttribute(cdAttr)
+			local ok, channel = castSkill(kind, tool, entry.key, aim)
+			if ok then
+				recordProbe(target, channel, entry.key, cdAttr, cdBefore)
+				updateProbes(os.clock())
+				State.cast.nextAt = now + comboDelaySec
+				State.cast.m1NextAt = math.max(State.cast.m1NextAt or 0, now + math.max(comboDelaySec, 0.12))
+				State.cast.lockUntil = now + math.max(comboDelaySec * 2.5, 0.35)
+			end
 			d.ready = entry.key
+			State.forceCast = false
+			State.cast.bufferUntil = 0
 		else
 			d.ready = string.format("queued %d", #queue)
 		end
-	elseif Options.useM1 and now - (State.cast.m1At or 0) >= Options.m1Interval then
-		castM1(kind, tool, aim)
-		State.cast.m1At = now
+	elseif Options.useM1
+		and canSendNow
+		and (bypassLocal or now >= (State.cast.m1NextAt or 0))
+		and (bypassLocal or now - (State.cast.m1At or 0) >= (Options.m1Interval or 0.35)) then
+		local aim = aimAt(target.root, root and root.Position or myPos)
+		if root then
+			facePosition(root, aim)
+			State.cast.faceAt = now
+		end
+		local ok, channel = castM1(kind, tool, aim)
+		if ok then
+			recordProbe(target, channel, "M1", nil, nil)
+			updateProbes(os.clock())
+			State.cast.m1At = now
+			State.cast.nextAt = now + math.min(comboDelaySec, 0.08)
+			State.cast.lockUntil = now + 0.35
+		end
 		d.ready = "M1"
+		State.forceCast = false
+		State.cast.bufferUntil = 0
 	else
 		d.ready = "cooldown"
+		if buffered and not Options.autoAttack then
+			State.forceCast = false
+			State.cast.bufferUntil = 0
+		end
 	end
-	State.forceCast = false
 end
+
+combatTick = function()
+	if State.cast.inTick then
+		return
+	end
+	State.cast.inTick = true
+	local ok, err = pcall(combatTickCore)
+	State.cast.inTick = false
+	if not ok then
+		State.combat.err = tostring(err)
+	end
+end
+
+local function clearCharConnections()
+	for _, conn in ipairs(State.charConnections) do
+		pcall(function()
+			conn:Disconnect()
+		end)
+	end
+	State.charConnections = {}
+end
+
+local function triggerImmediateCast()
+	local now = os.clock()
+	if Options.autoAttack or (State.cast.bufferUntil > 0 and now <= State.cast.bufferUntil) then
+		State.cast.nextAt = math.min(State.cast.nextAt or 0, now)
+		task.defer(combatTick)
+	end
+end
+
+local function attachCharacterCombatListeners(character)
+	clearCharConnections()
+	if not character then
+		return
+	end
+	local function trackChar(signal, fn)
+		local ok, conn = pcall(function()
+			return signal:Connect(fn)
+		end)
+		if ok and conn then
+			State.charConnections[#State.charConnections + 1] = conn
+		end
+	end
+	trackChar(character:GetAttributeChangedSignal("SpeedCap"), function()
+		if character:GetAttribute("SpeedCap") ~= 0 then
+			triggerImmediateCast()
+		end
+	end)
+	trackChar(character:GetAttributeChangedSignal("YukiFlying"), function()
+		if character:GetAttribute("YukiFlying") ~= true then
+			triggerImmediateCast()
+		end
+	end)
+	trackChar(character.ChildAdded, function(child)
+		if child:IsA("Tool") then
+			State.cast.queue = {}
+			triggerImmediateCast()
+		end
+	end)
+end
+
+if LocalPlayer.Character then
+	attachCharacterCombatListeners(LocalPlayer.Character)
+end
+
+pcall(function()
+	local conn = LocalPlayer:GetAttributeChangedSignal("Flight"):Connect(function()
+		if LocalPlayer:GetAttribute("Flight") ~= true then
+			triggerImmediateCast()
+		end
+	end)
+	State.connections[#State.connections + 1] = conn
+end)
+
+pcall(function()
+	local conn = LocalPlayer:GetAttributeChangedSignal("InFairZone"):Connect(function()
+		if LocalPlayer:GetAttribute("InFairZone") ~= true then
+			triggerImmediateCast()
+		end
+	end)
+	State.connections[#State.connections + 1] = conn
+end)
 
 attackModeSelect = CombatTab:AddAccordion({
 	Name = "Weapon mode",
@@ -1291,6 +1791,7 @@ attackModeSelect = CombatTab:AddAccordion({
 	Default = Options.attackMode,
 	Callback = function(value)
 		Options.attackMode = value
+		State.cast.queue = {}
 		saveConfig()
 	end,
 })
@@ -1300,6 +1801,8 @@ attackPrioritySelect = CombatTab:AddAccordion({
 	Default = Options.attackPriority,
 	Callback = function(value)
 		Options.attackPriority = value
+		State.cast.target = nil
+		State.cast.queue = {}
 		saveConfig()
 	end,
 })
@@ -1309,13 +1812,21 @@ attackKeySelect = CombatTab:AddAccordion({
 	Default = Options.attackKeys,
 	Callback = function(value)
 		Options.attackKeys = value
+		State.cast.queue = {}
 		saveConfig()
 	end,
 })
 
 toggle(CombatTab, "Auto attack", "autoAttack", function(value)
 	if value then
+		State.cast.nextAt = 0
+		State.cast.queue = {}
 		Window:Notify({ Title = "Combat", Text = "Auto attack on (client-side casting)", Color = COLORS.fruit })
+		task.defer(combatTick)
+	else
+		State.cast.queue = {}
+		State.cast.bufferUntil = 0
+		State.travelTarget = nil
 	end
 end)
 toggle(CombatTab, "Attack players", "attackPlayers")
@@ -1330,10 +1841,19 @@ CombatTab:AddButton({
 	Name = "Test cast now",
 	Callback = function()
 		State.forceCast = true
+		State.cast.bufferUntil = os.clock() + 1.5
 		State.cast.queue = {}
+		State.cast.nextAt = 0
+		State.cast.m1NextAt = 0
 		combatTick()
-		combatTick()
-		print(string.format("[gluesea] test cast: tool=%s kind=%s info=%s gate=%s target=%s ready=%s last=%s err=%s", State.combat.tool, State.combat.kind, State.combat.info, State.combat.gate, State.combat.target, State.combat.ready, State.combat.last, State.combat.err))
+		if State.cast.bufferUntil > 0 then
+			combatTick()
+		end
+		print(string.format(
+			"[gluesea] test cast: tool=%s kind=%s info=%s gate=%s target=%s ready=%s last=%s err=%s hit=%s",
+			State.combat.tool, State.combat.kind, State.combat.info, State.combat.gate,
+			State.combat.target, State.combat.ready, State.combat.last, State.combat.err, State.combat.hit
+		))
 	end,
 })
 
@@ -1348,22 +1868,28 @@ local function updateCooldowns()
 		cooldownList:SetRows({ { Left = "No tool equipped", Right = "" } })
 		return
 	end
-	local kind, name = GameData.toolInfo(tool)
+	local kind = classifyTool(tool)
 	if not kind then
 		cooldownList:SetRows({ { Left = tool.Name .. " (not a skill tool)", Right = "" } })
 		return
 	end
+	local info = resolveInfo(kind, tool)
+	local entryName = resolveEntryName(kind, tool, info)
+	local skills = info and GameData.skillsForTool(kind, tool) or GameData.skillsFor(kind, entryName)
 	local rows = {}
 	for _, key in ipairs(GameData.SKILL_KEYS) do
-		local skill = GameData.skillsFor(kind, name)[key]
+		local skill = skills[key]
 		if skill then
-			local remaining = GameData.cooldownRemaining(name, key)
+			local remaining = math.max(0, cdLeft(entryName, key, tool))
 			rows[#rows + 1] = {
 				Left = string.format("%s  %s", key, skill.Name or ""),
 				Right = remaining > 0 and string.format("%.1fs", remaining) or "ready",
 				RightColor = remaining > 0 and COLORS.player or COLORS.fruit,
 			}
 		end
+	end
+	if #rows == 0 then
+		rows[1] = { Left = entryName .. " (no skills resolved)", Right = "" }
 	end
 	cooldownList:SetRows(rows)
 end
@@ -1693,11 +2219,13 @@ bind(Players, "PlayerRemoving", function(player)
 	end
 end)
 
-pcall(function()
-	LocalPlayer.CharacterAdded:Connect(function(character)
-		character:WaitForChild("HumanoidRootPart", 5)
-		updateEsp()
-	end)
+bind(LocalPlayer, "CharacterAdded", function(character)
+	attachCharacterCombatListeners(character)
+	State.cast.queue = {}
+	State.cast.target = nil
+	State.cast.lastTool = nil
+	character:WaitForChild("HumanoidRootPart", 5)
+	updateEsp()
 end)
 
 Window:Notify({
@@ -1711,12 +2239,20 @@ Window:Notify({
 -------------------------------------------------------------------------------
 local function unload()
 	clearAllEsp()
+	clearCharConnections()
 	for _, connection in ipairs(State.connections) do
 		pcall(function()
 			connection:Disconnect()
 		end)
 	end
 	State.connections = {}
+	State.cast.queue = {}
+	State.cast.probes = {}
+	State.cast.probe = nil
+	State.cast.localUntil = {}
+	State.cast.target = nil
+	State.cast.bufferUntil = 0
+	State.forceCast = false
 	if Options.fullbright and State.lightingBackup then
 		for key, value in pairs(State.lightingBackup) do
 			pcall(function()

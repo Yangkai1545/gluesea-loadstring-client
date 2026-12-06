@@ -16,6 +16,8 @@
 		GameData.meters(studs)                 -> number (studs / 3.5 = in-game metres)
 		GameData.toolInfo(tool)                -> kind ("Fruit"|"Sword"|"Melee"), displayName
 		GameData.skillsFor(kind, name)         -> { [key] = {Name,Cooldown,RequiredStat} }
+		GameData.skillEntry(kind, tool)        -> Instance | nil
+		GameData.skillsForTool(kind, tool)     -> { [key] = {Name,Cooldown,Damage} }
 		GameData.cooldownRemaining(item, key)  -> seconds left (0 = ready)
 		GameData.skillRange(kind, name, key)   -> {Shape,Range,Radius} | nil
 		GameData.weaponMult(kind, name)        -> number
@@ -138,20 +140,51 @@ local function classOf(tableValue, name)
 	return tableValue[name]
 end
 
+local function trim(text)
+	return (string.gsub(text, "^%s*(.-)%s*$", "%1"))
+end
+
+local function normalizeKey(text)
+	return (string.gsub(string.lower(tostring(text or "")), "[^%w]", ""))
+end
+
+local function stripSuffixes(text)
+	local out = trim(text)
+	out = string.gsub(out, "%s*%[.-%]%s*$", "")
+	out = string.gsub(out, "%s*%(.-%)%s*$", "")
+	local lower = string.lower(out)
+	local suffixes = { " fighting style", " fruit", " sword", " melee", " style" }
+	for _, suffix in ipairs(suffixes) do
+		local len = #suffix
+		if #lower > len and string.sub(lower, -len) == suffix then
+			out = trim(string.sub(out, 1, #out - len))
+			lower = string.lower(out)
+		end
+	end
+	return out
+end
+
 function GameData.toolInfo(tool)
 	if typeof(tool) ~= "Instance" then
 		return nil, nil
 	end
+	if tool:GetAttribute("RawFruit") == true then
+		return nil, nil
+	end
 	local name = tool.Name
+	-- follow the game's own priority: Fruit -> Sword -> Melee
+	if tool:GetAttribute("IsFruit") == true then
+		local fruitAttr = tool:GetAttribute("FruitName")
+		if type(fruitAttr) == "string" and fruitAttr ~= "" then
+			return "Fruit", fruitAttr
+		end
+		return "Fruit", name
+	end
 	if tool:GetAttribute("IsSword") == true then
 		return "Sword", name
 	end
-	-- the game marks equipped fruit tools with IsFruit; RawFruit items are food, not skills
-	if tool:GetAttribute("IsFruit") == true and tool:GetAttribute("RawFruit") ~= true then
-		return "Fruit", name
-	end
-	if tool:GetAttribute("RawFruit") == true then
-		return nil, nil
+	if tool:GetAttribute("isCombat") == true then
+		return "Melee", name
 	end
 	if classOf(GameData.config("Fruit"), name) then
 		return "Fruit", name
@@ -162,7 +195,6 @@ function GameData.toolInfo(tool)
 	if classOf(GameData.config("Melee"), name) then
 		return "Melee", name
 	end
-	-- fall back to the FruitName attribute (preview tools name themselves differently)
 	local fruitName = tool:GetAttribute("FruitName")
 	if type(fruitName) == "string" and classOf(GameData.config("Fruit"), fruitName) then
 		return "Fruit", fruitName
@@ -181,7 +213,7 @@ function GameData.skillsFor(kind, name)
 	end
 	local entry = classOf(source, name)
 	if not entry and type(name) == "string" then
-		entry = classOf(source, (string.gsub(name, " Fruit$", "")))
+		entry = classOf(source, stripSuffixes(name))
 	end
 	if not entry then
 		return {}
@@ -216,6 +248,56 @@ local function cooldownValue(item, key)
 	return nil
 end
 
+local SKILL_ATTR_NAMES = {
+	Fruit = { "FruitName", "fruitName", "Fruit", "SkillInfo", "SkillName", "WeaponName" },
+	Sword = { "Swordname", "SwordName", "swordName", "Sword", "SkillInfo", "SkillName", "WeaponName" },
+	Melee = { "MeleeName", "meleeName", "Melee", "CombatName", "StyleName", "FightingStyle", "SkillInfo", "SkillName", "WeaponName" },
+}
+
+local function collectSkillCandidates(kind, tool)
+	local candidates = {}
+	local seen = {}
+	local function push(value)
+		if type(value) ~= "string" then
+			return
+		end
+		local cleaned = trim(value)
+		if cleaned == "" or seen[cleaned] then
+			return
+		end
+		seen[cleaned] = true
+		candidates[#candidates + 1] = cleaned
+	end
+	local function pushVariants(raw)
+		if type(raw) ~= "string" then
+			return
+		end
+		local trimmed = trim(raw)
+		if trimmed == "" then
+			return
+		end
+		push(trimmed)
+		local stripped = stripSuffixes(trimmed)
+		push(stripped)
+		local noSpace = string.gsub(stripped, "%s+", "")
+		push(noSpace)
+		local noPrefix = string.gsub(stripped, "^GS_", "")
+		push(noPrefix)
+	end
+
+	local attrNames = SKILL_ATTR_NAMES[kind] or {}
+	for _, attrName in ipairs(attrNames) do
+		local ok, value = pcall(function()
+			return tool:GetAttribute(attrName)
+		end)
+		if ok and type(value) == "string" and value ~= "" then
+			pushVariants(value)
+		end
+	end
+	pushVariants(tool.Name)
+	return candidates
+end
+
 -- the game's own per-tool skill metadata: ReplicatedStorage.<Kind>SkillInfo/<tool>
 -- (resolveSword/resolveMelee/resolveFruit in the game's SkillPanel)
 function GameData.skillEntry(kind, tool)
@@ -228,25 +310,65 @@ function GameData.skillEntry(kind, tool)
 	if not folder then
 		return nil
 	end
-	local candidates = {
-		tool:GetAttribute(kind == "Fruit" and "FruitName" or "Swordname"),
-		tool.Name,
-		(string.gsub(tool.Name, " Fruit$", "")),
-	}
-	for _, candidate in candidates do
-		if type(candidate) == "string" and candidate ~= "" then
-			local entry = folder:FindFirstChild(candidate)
-			if not entry then
-				local alias = folder:GetAttribute("Alias_" .. candidate)
-				if type(alias) == "string" then
-					entry = folder:FindFirstChild(alias)
-				end
-			end
+
+	local candidates = collectSkillCandidates(kind, tool)
+
+	-- pass 1: exact name or exact Alias_<candidate> lookup
+	for _, candidate in ipairs(candidates) do
+		local entry = folder:FindFirstChild(candidate)
+		if entry then
+			return entry
+		end
+		local alias = folder:GetAttribute("Alias_" .. candidate)
+		if type(alias) == "string" and alias ~= "" then
+			entry = folder:FindFirstChild(alias)
 			if entry then
 				return entry
 			end
+			local chained = folder:GetAttribute("Alias_" .. alias)
+			if type(chained) == "string" and chained ~= "" then
+				entry = folder:FindFirstChild(chained)
+				if entry then
+					return entry
+				end
+			end
 		end
 	end
+
+	-- pass 2: case-insensitive / punctuation-insensitive fallback across aliases and children
+	local normCandidates = {}
+	for _, candidate in ipairs(candidates) do
+		local norm = normalizeKey(candidate)
+		if norm ~= "" then
+			normCandidates[norm] = true
+		end
+	end
+
+	local okAttrs, attrs = pcall(function()
+		return folder:GetAttributes()
+	end)
+	if okAttrs and type(attrs) == "table" then
+		for attrName, targetName in pairs(attrs) do
+			if type(attrName) == "string" and string.sub(attrName, 1, 6) == "Alias_" and type(targetName) == "string" then
+				local aliasKey = normalizeKey(string.sub(attrName, 7))
+				if normCandidates[aliasKey] then
+					local entry = folder:FindFirstChild(targetName)
+					if entry then
+						return entry
+					end
+					normCandidates[normalizeKey(targetName)] = true
+				end
+			end
+		end
+	end
+
+	for _, child in ipairs(folder:GetChildren()) do
+		local childNorm = normalizeKey(child.Name)
+		if normCandidates[childNorm] or normCandidates[normalizeKey(stripSuffixes(child.Name))] then
+			return child
+		end
+	end
+
 	return nil
 end
 
@@ -265,6 +387,7 @@ function GameData.skillsForTool(kind, tool)
 			out[key] = {
 				Name = entry:GetAttribute("Name_" .. key) or key,
 				Cooldown = entry:GetAttribute("CD_" .. key),
+				Damage = entry:GetAttribute("Dmg_" .. key),
 			}
 		end
 	end
@@ -287,6 +410,9 @@ function GameData.skillRange(kind, name, key)
 		return nil
 	end
 	local fruit = classOf(ranges, name)
+	if not fruit and type(name) == "string" then
+		fruit = classOf(ranges, stripSuffixes(name))
+	end
 	local entry = fruit and fruit[key]
 	if type(entry) ~= "table" then
 		return nil

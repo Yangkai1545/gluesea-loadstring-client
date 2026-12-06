@@ -8,6 +8,21 @@ local notifyLog = {}
 
 function warn(message) end
 
+task = {
+	defer = function(fn, ...)
+		fn(...)
+	end,
+	spawn = function(fn, ...)
+		fn(...)
+	end,
+	delay = function(_, fn, ...)
+		fn(...)
+	end,
+	wait = function()
+		return 0
+	end,
+}
+
 local realRequire = require
 function require(module)
 	if type(module) == "table" and module.__instance then
@@ -124,6 +139,7 @@ local function newInstance(class)
 		_attrs = {},
 		_destroyed = false,
 		Enabled = true,
+		ChildAdded = newSignal(),
 	}
 	function self:IsA(query)
 		if query == class then
@@ -176,6 +192,15 @@ local function newInstance(class)
 	end
 	function self:GetAttribute(name)
 		return self._attrs[name]
+	end
+	function self:GetAttributeChangedSignal(name)
+		self._attrSignals = self._attrSignals or {}
+		local signal = self._attrSignals[name]
+		if not signal then
+			signal = newSignal()
+			self._attrSignals[name] = signal
+		end
+		return signal
 	end
 	function self:SetAttribute(name, value)
 		self._attrs[name] = value
