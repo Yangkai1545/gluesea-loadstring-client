@@ -29,17 +29,19 @@
 | data layer | `gamedata.lua` อ่าน `ReplicatedStorage.Config.*` (Sword/Melee/Fruit/MapPoints) เป็นหลัก | hardcode = ผิดเมื่อเกมอัปเดต |
 | ESP | อ่านจาก Workspace/Players ตรง ๆ (ตามตาราง §2 data-report) | Replica store ใช้เฉพาะตอนต้องอ่านเงิน/ผลไม้ = เฟสหลัง |
 
-## 3. เฟสงาน
+## 3. เฟสงาน (ปรับจากผล survey 2026-12-06 — ดู `docs/capabilities.md`)
 
-| # | เฟส | สิ่งที่ส่งมอบ | เกณฑ์ผ่าน |
-|---|---|---|---|
-| P0 | โครง + UI shell | bootstrap / ui_lib / config+save / keybind / guard getgenv() / Unload() / `Networks` loader (pcall) | เปิดในเกมได้ ไม่ error, เปิด-ปิด UI ได้, persist config |
-| P1 | Visuals | Player ESP (Level attr, Bounty, HP, ระยะ m, ผลไม้ถือ, highlight, tracer), Monster ESP (`[ Lv N ]`, HP, AISleep), Fruit ESP (`Map.SpawnedFruits` + notify spawn), NPC/Boat/Quest marker | toggle ได้ทุกตัว, ไม่แลคที่ 198 มอน + 13 ผู้เล่น |
-| P2 | World | Teleport ไป `Config.MapPoints` + `SpawnPoint`/island, Waypoints (save/load), Fullbright, Noclip | ไปจุดได้จริง, waypoint ยังอยู่หลัง respawn |
-| P3 | Combat | Auto-attack (Sword/Melee/Fruit) เลือกเป้า closest/lowest HP, ยิงตามคูลดาวน์จาก `Config.*`, aim ผ่าน MouseHit, กันตอนอยู่บนเรือ/SpeedCap=0 | ตีมอนติด, ไม่โดน rate limit (100/s), หยุดเมื่อปิด |
-| P4 | Utility | Server hop (`Remotes/ServerListRemotes/GetServers`+`JoinServer`), VFX off (Eclipse/WindShake), FPS cap, no-shake | hop ได้, เฟรมเพิ่มขึ้นวัดได้ |
-| P5 | Intel | Dump feed card (decayfeed v1), channel/remote browser (จาก NetworksTemplate), stats อ่าน Replica | แสดงข้อมูลจริง, กด rescan แล้วเห็น record ใหม่ |
-| P6 | เกลา | parse test (luau CLI), mock harness (แบบ `decayclient/tests`), README, self-audit skill UI | ทุกチェックเขียว + รายงานสิ่งที่ยังไม่ทดสอบ |
+| # | เฟส | สิ่งที่ส่งมอบ | หลักฐานว่าทำได้ | เกณฑ์ผ่าน |
+|---|---|---|---|---|
+| P0 | โครง + UI shell | bootstrap / ui_lib / config+save / keybind / guard / `Networks` loader (pcall) / `Unload()` | API ยืนยันแล้ว (`core-net.md`) | เปิดในเกมได้, persist config |
+| P1 | Visuals 🟢 | Player ESP (Lv/Rebirth/Race/Bounty/HP/Buso + ผลไม้ใน Backpack), Monster ESP (HP/Lv/AISleep/boss), Fruit radar, NPC/quest marker, event timer, cooldown HUD (`CD_*`), damage/DPS (`MonsterFx`), boss telegraph | `player-state.md`, `world-surfaces.md`, `player-scripts.md` | toggle ครบ, 198 มอน + 13 ผู้เล่นไม่แลค |
+| P2 | World | Teleport 105 MapPoints + 19 islands (+ อ่าน CFrame สดถ้าเกาะเลื่อน), waypoint arrow, safe-zone overlay, fullbright, noclip | `config-skills.md` §MapPoints, `core-net.md` ArrowModule | ไปจุดได้จริง, waypoint รอด respawn |
+| P3 | Combat 🟡 | Auto-cast Sword/Melee/Fruit ผ่าน `Networks:Send` + คูลดาวน์จาก `CD_*`+`GetServerTimeNow`, target closest/lowest HP/FOV, กันตอนอยู่บนเรือ/`SpeedCap=0`, skill range visualizer | `SwordController.luau:104`, `FruitController.luau:108`, `SkillAimClient.luau:116` | ตีติดในเกมจริง (unverified server), ไม่ชน 100 batch/s |
+| P4 | Utility + Economy 🟡 | Server browser/hop, storage/inventory viewer, pity tracker, auto-spin/auto-buy/auto-claim (มี switch + จำกัด rate), UI hide, performance mode | `gui-screens.md`, `0663_ServerListClient.luau:653` | แต่ละตัวเปิด/ปิดได้, ไม่ทำ 🔴 |
+| P5 | Intel | Channel browser (142 ช่อง + type), packet logger (upvalue tap — ถ้าไม่ได้ให้ degrade เป็น log ขาออก), Replica viewer (`PlayerData`), dump feed card | `core-net.md` | แสดงข้อมูลจริง, ไม่ฆ่า handler เกม |
+| P6 | เกลา | parse test (luau CLI), mock harness, README, self-audit skill UI | — | ทุกเช็กเขียว + รายงานสิ่งที่ยังไม่ทดสอบ |
+
+**ไม่ทำ (ล็อกไว้):** `BanUsers`, `AdminPanel`, Cmdr execute, `LockpickDone`, `SettingsUpdate` probing, เขียน Replica, bypass spin gamepass
 
 ## 4. ความเสี่ยง
 
@@ -47,3 +49,12 @@
 2. เกมอัปเดต → channel/attribute เปลี่ยน ต้องดัมป์ใหม่ (ดัมป์เก่าเกิน 7 วัน = เก่า)
 3. ชื่อ/PlaceId ยังไม่ยืนยัน 100% (`gameName = "Ugc"` ใน meta)
 4. ห้ามใช้ VFX hook ถ้าเสี่ยงทำให้เกมพัง (PerformanceMode ของเกมมีอยู่แล้ว — ใช้ควบคู่)
+
+## 5. Decision log
+
+| วันที่ | เรื่อง | ตัดสินใจ | เหตุผล |
+|---|---|---|---|
+| 2026-12-06 | สำรวจ capability ทั้งหมดก่อนเขียน client | ใช้ swarm 5 agents แบบ read-only แบ่งพื้นที่ disjoint เขียนรายงานคนละไฟล์ใน `docs/survey/` (board: `.swarm/gluesea-survey/tasks.json`) | ผู้ใช้สั่งให้ใช้ swarm + ไปดูทุกที่; แบ่งตามโฟลเดอร์/ชุดข้อมูล ไม่มีไฟล์ทับกัน, งานตรวจได้ด้วย script (sections + line counts) |
+| 2026-12-06 | ไม่ทำ P0 ทันที | รอผล survey ครบแล้ว merge เป็น capability catalog → อัปเดตแผน P1–P5 ตามของจริง | กันสร้างฟีเจอร์ที่ server ไม่รับ (เช่น spin/buy ที่ต้องผ่าน prompt) |
+| 2026-12-06 | หลัง survey | ทำ P1–P5 เฉพาะ 🟢/🟡; ล็อก 🔴 (BanUsers, AdminPanel, Cmdr, LockpickDone, SettingsUpdate probe) | หลักฐานชี้ว่าเป็น admin surface / client-guessed result — เสี่ยงแบนและไม่ใช่ฟีเจอร์ client |
+| 2026-12-06 | Fiber/Handler hook | ใช้ `debug.getupvalue` tap ก่อน; ถ้า executor ไม่ให้ ให้ degrade เป็น packet logger ขาออก + ไม่ Connect ทับช่องเกม | `Connect` เก็บ handler 1 ตัว/ชื่อ → ทับ = ฆ่า UI เกม (`0434_RemoteAsync.luau:1222`) |

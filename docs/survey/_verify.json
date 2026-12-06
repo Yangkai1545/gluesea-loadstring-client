@@ -1,0 +1,56 @@
+{
+  "t01": {
+    "file": "core-net.md",
+    "lines": 265,
+    "sections_ok": true,
+    "missing": [],
+    "citations": 84,
+    "min_lines": 120,
+    "ok": true
+  },
+  "t02": {
+    "file": "config-skills.md",
+    "lines": 312,
+    "sections_ok": true,
+    "missing": [],
+    "citations": 183,
+    "min_lines": 120,
+    "ok": true
+  },
+  "t03": {
+    "file": "player-scripts.md",
+    "lines": 233,
+    "sections_ok": true,
+    "missing": [],
+    "citations": 188,
+    "min_lines": 120,
+    "ok": true
+  },
+  "t04": {
+    "file": "gui-screens.md",
+    "lines": 144,
+    "sections_ok": true,
+    "missing": [],
+    "citations": 107,
+    "min_lines": 100,
+    "ok": true
+  },
+  "t05": {
+    "file": "world-surfaces.md",
+    "lines": 277,
+    "sections_ok": true,
+    "missing": [],
+    "citations": 126,
+    "min_lines": 150,
+    "ok": true
+  },
+  "t06": {
+    "file": "player-state.md",
+    "lines": 260,
+    "sections_ok": true,
+    "missing": [],
+    "citations": 108,
+    "min_lines": 100,
+    "ok": true
+  }
+}
