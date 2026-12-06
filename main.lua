@@ -1358,4 +1358,5 @@ end
 return {
 	Unload = unload,
 	Options = Options,
+	Window = Window,
 }

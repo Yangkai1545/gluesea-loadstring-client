@@ -13,7 +13,7 @@ Client สำหรับเกม PlaceId **120105249098353** ("Glue sea 4.9") 
 | P3 Combat | ✅ auto-cast Sword/Melee/Fruit ผ่าน `Networks:Send` + คูลดาวน์ `CD_*` |
 | P4 Utility | ✅ Server list/hop, JobId join, Hide game UI, LowSpec, pity list · ⛔ ยังไม่ทำ: auto-spin/buy/claim, storage viewer |
 | P5 Intel | ✅ Channel list (142), dump feed, replica viewer, FPS/ping · ⛔ ยังไม่ทำ: packet logger (upvalue tap) |
-| P6 Tests | ✅ parse ทุกไฟล์ + gamedata 58 checks — ⏳ ยังไม่ทดสอบในเกม |
+| P6 Tests | ✅ parse ทุกไฟล์ + gamedata 58 + main smoke 41 = 99 checks — ⏳ ยังไม่ทดสอบในเกม |
 
 ## ไฟล์
 
@@ -66,6 +66,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\run_parse_test.ps1
 
 # gamedata: 58 checks (monster parser, cooldown, tool detection, config cache, map points, channels)
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\run_gamedata_test.ps1
+
+# main smoke: 41 checks (สร้าง UI 5 แท็บ, ESP, radar, teleport, fullbright, noclip,
+#   auto-cast + cooldown gate, server hop, channels/feed, config write, Unload)
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\run_main_test.ps1
 ```
 
 ยังไม่ได้ทดสอบ: รันในเกมจริง (executor), server validation ของ auto-cast/server hop, UI บนจอจริง (offline test ไม่พิสูจน์ pixel)
