@@ -7,12 +7,12 @@ Client สำหรับเกม PlaceId **120105249098353** ("Glue sea 4.9") 
 
 | เฟส | สถานะ |
 |---|---|
-| P0 โครง + UI shell | ✅ เขียนแล้ว (bootstrap / ui_lib / gamedata / main / config save) |
-| P1 Visuals | ✅ Player/Monster/Fruit/NPC/Boat ESP, radar, cooldowns, highlight |
-| P2 World | ✅ Islands 19, MapPoints 105 (ค้นหา + หมวด), Fullbright, Noclip |
+| P0 โครง + UI shell | ✅ bootstrap / ui_lib / gamedata / main / config save |
+| P1 Visuals | ✅ Player/Monster/Fruit/NPC/Boat ESP, radar, cooldowns, highlight · ⛔ ยังไม่ทำ: damage/DPS overlay, event timer, boss telegraph (ต้อง tap packet) |
+| P2 World | ✅ Islands 19, MapPoints 105 (ค้นหา + หมวด), Fullbright, Noclip · ⛔ ยังไม่ทำ: waypoint arrow |
 | P3 Combat | ✅ auto-cast Sword/Melee/Fruit ผ่าน `Networks:Send` + คูลดาวน์ `CD_*` |
-| P4 Utility | ✅ Server list/hop, JobId join, Hide game UI, LowSpec, pity list |
-| P5 Intel | ✅ Channel list (142), dump feed, replica viewer, FPS/ping |
+| P4 Utility | ✅ Server list/hop, JobId join, Hide game UI, LowSpec, pity list · ⛔ ยังไม่ทำ: auto-spin/buy/claim, storage viewer |
+| P5 Intel | ✅ Channel list (142), dump feed, replica viewer, FPS/ping · ⛔ ยังไม่ทำ: packet logger (upvalue tap) |
 | P6 Tests | ✅ parse ทุกไฟล์ + gamedata 58 checks — ⏳ ยังไม่ทดสอบในเกม |
 
 ## ไฟล์
