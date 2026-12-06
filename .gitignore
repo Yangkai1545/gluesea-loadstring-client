@@ -4,3 +4,6 @@ data/
 
 # swarm board / worker logs
 .swarm/
+
+# generated studio bundle / screenshots
+dist/
