@@ -1,42 +1,78 @@
 # gluesea-client — หมวด A (game client exploit)
 
-client สำหรับเกม **"Glue sea 4.9"** (ชื่อ/เวอร์ชันเกมยืนยันจากดัมป์ `GAME.md` + PlaceId)
-งานแบบเดียวกับ `decayclient/`: รัน **ในเกม** ผ่าน executor (Solara V3 + loadstring) — ไม่ใช่ tool บน PC
+Client สำหรับเกม PlaceId **120105249098353** ("Glue sea 4.9") รันในเกมผ่าน executor (Solara V3)
+ด้วย `loadstring` — UI ใช้ Fusion 0.3 ตาม skill `roblox-fusion-linear-ui` (B1 sidebar + C1 cards + T1/S1/O1 + A4/F2)
 
-## สถานะ: 🟢 survey เสร็จ — รอ "ลุย" เขียนโค้ด
+## สถานะ
 
-- Place **120105249098353** (`meta.json` gameName = `Ugc`)
-- explorer dump: `data/explorer/run_20261206_191506/` (72,221 nodes, 56 remotes)
-- solara scripts: `data/solara/run_20261206_191439/` (893 collected / 617 decompiled)
-- **survey 6 รายงาน** (5 agents): [`docs/survey/`](docs/survey/README.md)
-- **capability map** (ทำอะไรได้/เสี่ยงแค่ไหน): [`docs/capabilities.md`](docs/capabilities.md)
-- แผนงาน P0–P6 (ปรับตามผล survey): [`docs/plan.md`](docs/plan.md)
-
-ยังไม่เขียนโค้ด client — รอผู้ใช้ยืนยันแผน
-
-## โครงสร้าง
-
-```
-gluesea-client/
-  README.md               -- ไฟล์นี้
-  docs/
-    data-required.md      -- ต้องดัมป์อะไร ใช้เครื่องมือไหน ลงที่ไหน
-  data/                   -- dataset ของเกมนี้ (gitignore; ยังว่าง)
-```
-
-## เป้าหมายเมื่อได้ข้อมูล
-
-1. อ่าน `GAME.md` → ยืนยัน PlaceId = place ที่จะทำ
-2. อ่าน `INDEX.md` / `tree/` / `ATTRIBUTES.md` / `VALUES.md` → รู้โครงสร้างจริง
-3. อ่าน `REMOTES.md` + `scripts/` → รู้ remote และสคริปต์ client
-4. วางแผน (plan-keeper) แล้วค่อยสร้าง `bootstrap.lua` / UI ตาม skill `roblox-fusion-linear-ui`
-
-## ของที่ใช้ร่วมจาก workspace
-
-| ของ | ใช้ทำอะไร |
+| เฟส | สถานะ |
 |---|---|
-| `explorer-dump/` | ดัมป์ explorer ทั้งเกม (structure + attribute + value + prop) |
-| `solara-dumper/` | ดัมป์ scripts (decompile) + tree |
-| `remotespy/` | live spy remote + สคริปต์ที่ยิง remote |
-| `explorer-dump/tools/build_dataset.py` | run dir → `INDEX.md` / `ATTRIBUTES.md` / `VALUES.md` |
-| `decayfeed` v1 | แจ้ง client ว่ามีดัมป์ใหม่ (`source=explorer-dump` / `solara-dumper` / `remotespy`) |
+| P0 โครง + UI shell | ✅ เขียนแล้ว (bootstrap / ui_lib / gamedata / main / config save) |
+| P1 Visuals | ✅ Player/Monster/Fruit/NPC/Boat ESP, radar, cooldowns, highlight |
+| P2 World | ✅ Islands 19, MapPoints 105 (ค้นหา + หมวด), Fullbright, Noclip |
+| P3 Combat | ✅ auto-cast Sword/Melee/Fruit ผ่าน `Networks:Send` + คูลดาวน์ `CD_*` |
+| P4 Utility | ✅ Server list/hop, JobId join, Hide game UI, LowSpec, pity list |
+| P5 Intel | ✅ Channel list (142), dump feed, replica viewer, FPS/ping |
+| P6 Tests | ✅ parse ทุกไฟล์ + gamedata 58 checks — ⏳ ยังไม่ทดสอบในเกม |
+
+## ไฟล์
+
+| ไฟล์ | หน้าที่ |
+|---|---|
+| `bootstrap.lua` | entry point: โหลด Fusion → datafeed → gamedata → ui_lib → main, single-instance guard |
+| `gamedata.lua` | อ่าน config จริงจากเกม (`Config.Fruit/Sword/Melee/MapPoints/FruitSkillRange/WeaponTiers`), monster parser, cooldown, islands |
+| `ui_lib.lua` | Fusion 0.3 UI library (shared จาก decayclient — design system เดียวกัน) |
+| `main.lua` | ฟีเจอร์ทั้งหมด (Visuals/World/Combat/Utility/Intel) + `Unload()` |
+| `datafeed.lua` | dump feed bus (decayfeed v1) |
+| `fusion-0.3-bundle.lua` | Fusion 0.3 bundle |
+| `tests/` | offline tests (luau CLI, ไม่ต้องเปิดเกม) |
+| `docs/survey/` | survey 6 ไฟล์ (หลักฐานทุก path/channel) |
+| `docs/capabilities.md` | สรุปทำอะไรได้/เสี่ยงแค่ไหน |
+
+## ใช้งาน
+
+```lua
+-- ในเกม (executor) — ต้อง host ไฟล์ที่ GitHub ก่อน
+-- URL นี้เป็นชื่อ repo ชั่วคราว (ยังไม่ได้สร้าง) — ตั้ง getgenv().GLUESEA_BASE ทับได้
+loadstring(game:HttpGet("https://raw.githubusercontent.com/Yangkai1545/gluesea-loadstring-client/main/bootstrap.lua"))()
+
+-- dev: อ่านไฟล์ local ตรง ๆ (ถ้า executor อ่าน path ได้)
+getgenv().GLUESEA_DEV_DIR = "C:/decay/gluesea-client/"
+loadstring(readfile("C:/decay/gluesea-client/bootstrap.lua"))()
+```
+
+- เปิด/ปิด panel: **F2**
+- override base: `getgenv().GLUESEA_BASE = "https://raw.githubusercontent.com/<user>/<repo>/main/"`
+
+## ฟีเจอร์ (ย่อ)
+
+- **Visuals**: ESP ผู้เล่น (Level/Race/Bounty/Buso/HP/ผลไม้ถือ), มอนสเตอร์ (`[ Lv N ]` + HP + AISleep + ช่วงเลเวล), fruit spawn, NPC quest/world/map, เรือ (tag `BoatVehicle`), radar 300m, Highlight, ระยะเมตร = studs/3.5
+- **World**: teleport 19 เกาะ + 105 map points (ค้นหา/หมวด), fullbright, noclip
+- **Combat**: auto-cast ตาม tool ที่ถือ (Sword/Fruit/Melee), เป้าใกล้สุด/HP ต่ำสุด, กันตอนอยู่บนเรือ/`SpeedCap=0`, เลือกคีย์หรือ auto ตาม config, cooldown จาก `CD_<item>_<key>` + `GetServerTimeNow()`
+- **Utility**: server list (`GetServers`) + join (`JoinServer`) + join by JobId, ซ่อน GUI เกม, LowSpec, pity/token list
+- **Intel**: 142 channels + type, dump feed (rescan), replica viewer, FPS/ping
+
+## ความเสี่ยง / ข้อจำกัด
+
+- ฟีเจอร์ที่ส่ง packet (combat, server hop, spin/buy ถ้าเพิ่มภายหลัง) เป็น **client-side evidence** เท่านั้น — server validation ยังไม่ยืนยัน (ดู `docs/capabilities.md` 🟡)
+- **ไม่ทำ**: BanUsers, AdminPanel, Cmdr execute, LockpickDone, SettingsUpdate probing, เขียน Replica
+- `Networks.Connect` ของเกมเก็บ handler 1 ตัว/ชื่อ — client นี้ไม่ Connect ทับช่องเกม (อ่าน object/attribute ตรง ๆ แทน)
+
+## Tests
+
+```powershell
+# parse ทุกไฟล์
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\run_parse_test.ps1
+
+# gamedata: 58 checks (monster parser, cooldown, tool detection, config cache, map points, channels)
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\run_gamedata_test.ps1
+```
+
+ยังไม่ได้ทดสอบ: รันในเกมจริง (executor), server validation ของ auto-cast/server hop, UI บนจอจริง (offline test ไม่พิสูจน์ pixel)
+
+## ข้อมูลอ้างอิง
+
+- `docs/data-report.md` — ข้อมูลเกมจากดัมป์ (explorer run 20261206_191506 + solara 20261206_191439)
+- `docs/survey/` — survey 6 ไฟล์ (600+ citations)
+- `docs/capabilities.md` — capability map + risk legend
+- `docs/plan.md` — แผน P0–P6 + decision log

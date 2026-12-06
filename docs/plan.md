@@ -1,7 +1,7 @@
 # แผนงาน gluesea-client (plan-keeper)
 
 - **Job:** สร้าง client ใหม่สำหรับเกม PlaceId `120105249098353` ("Glue sea 4.9")
-- **สถานะ:** รอผู้ใช้สั่ง "ลุย" (ยังไม่เริ่มเขียนโค้ด)
+- **สถานะ:** P0–P6 เขียนครบแล้ว (2026-12-06) — parse OK + gamedata 58 checks; รอทดสอบในเกมจริง
 - **ข้อมูลอ้างอิง:** `docs/data-report.md` (จาก explorer run 20261206_191506 + remotespy scan + solara run 20261206_191439)
 
 ## 1. ขอบเขต (scope contract)
@@ -58,3 +58,7 @@
 | 2026-12-06 | ไม่ทำ P0 ทันที | รอผล survey ครบแล้ว merge เป็น capability catalog → อัปเดตแผน P1–P5 ตามของจริง | กันสร้างฟีเจอร์ที่ server ไม่รับ (เช่น spin/buy ที่ต้องผ่าน prompt) |
 | 2026-12-06 | หลัง survey | ทำ P1–P5 เฉพาะ 🟢/🟡; ล็อก 🔴 (BanUsers, AdminPanel, Cmdr, LockpickDone, SettingsUpdate probe) | หลักฐานชี้ว่าเป็น admin surface / client-guessed result — เสี่ยงแบนและไม่ใช่ฟีเจอร์ client |
 | 2026-12-06 | Fiber/Handler hook | ใช้ `debug.getupvalue` tap ก่อน; ถ้า executor ไม่ให้ ให้ degrade เป็น packet logger ขาออก + ไม่ Connect ทับช่องเกม | `Connect` เก็บ handler 1 ตัว/ชื่อ → ทับ = ฆ่า UI เกม (`0434_RemoteAsync.luau:1222`) |
+
+| 2026-12-06 | "ลุยยาว" | เขียน P0–P6 จบใน session เดียว: reuse ui_lib/usion/datafeed จาก decayclient, gamedata อ่าน Config จริงตอนรัน, combat ใช้ Networks:Send + CD_* | ทุก path มีหลักฐานใน survey; ไม่แตะ 🔴 list; เทสต์ offline ผ่าน |
+| 2026-12-06 | ไม่ทำ packet tap (debug.getupvalue) ใน v1 | Intel ใช้ channel list + feed + replica แทน (read-only, ไม่เสี่ยงฆ่า handler เกม) | Networks.Connect เก็บ handler 1 ตัว/ชื่อ — tap ต้องทดสอบสดก่อน |
+| 2026-12-06 | icon mapping | ใช้เฉพาะ icon ที่มีใน ui_lib (Eye/Map/Crosshair/Settings/Activity) | ICONS ไม่มี Globe/Swords/Wrench/Radar |

@@ -1,0 +1,1361 @@
+--!nonstrict
+--[[
+	gluesea client -- main client script
+	Game: PlaceId 120105249098353 ("Glue sea 4.9")
+	Everything client-side: ESP, teleport, combat automation, utility, intel.
+	No server code assumptions: every remote call is documented in docs/survey/.
+]]
+
+local CONFIG = {
+	PANEL_NAME = "gluesea",
+	PANEL_SUBTITLE = "one piece client",
+	SAVE_FILE = "gluesea/config.json",
+}
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Lighting = game:GetService("Lighting")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+local HttpService = game:GetService("HttpService")
+local Stats = game:GetService("Stats")
+
+local LocalPlayer = Players.LocalPlayer
+if LocalPlayer == nil then
+	Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+	LocalPlayer = Players.LocalPlayer
+end
+
+local genv = getgenv
+local previous = genv and genv().GlueSeaClient
+if previous and type(previous.Unload) == "function" then
+	pcall(previous.Unload)
+end
+
+local Library = (genv and genv().GlueSeaUiLib) or nil
+local GameData = (genv and genv().GlueSeaData) or nil
+local Feed = (genv and genv().GlueSeaFeed) or nil
+if type(Library) ~= "table" or type(GameData) ~= "table" then
+	error("[gluesea] bootstrap did not provide ui_lib/gamedata", 0)
+end
+
+local Networks = GameData.networks()
+local function send(channel, payload)
+	if type(Networks) ~= "table" or type(Networks.Send) ~= "function" then
+		return false, "Networks module unavailable"
+	end
+	local ok, err = pcall(Networks.Send, channel, payload)
+	return ok, err
+end
+
+-- theme mirrors ui_lib --------------------------------------------------------
+local COLORS = {
+	player = Color3.fromHex("#EF4444"),
+	monster = Color3.fromHex("#818CF8"),
+	fruit = Color3.fromHex("#22C55E"),
+	npc = Color3.fromHex("#FFCA2A"),
+	boat = Color3.fromHex("#38BDF8"),
+	text = Color3.fromHex("#F4F4F6"),
+	muted = Color3.fromHex("#B4B8CC"),
+}
+
+local State = {
+	esp = {},          -- [Instance] = { billboard = BillboardGui, highlight = Highlight, kind = string }
+	miscHighlights = {},
+	connections = {},
+	uiHidden = {},
+	lightingBackup = nil,
+	noclip = false,
+	lastAttack = 0,
+	dirty = false,
+}
+
+local Options = {
+	-- visuals
+	espEnabled = true,
+	playerEsp = true,
+	monsterEsp = true,
+	monsterMinLv = 0,
+	monsterMaxLv = 4200,
+	fruitEsp = true,
+	npcEsp = true,
+	boatEsp = false,
+	highlight = true,
+	tracer = false,
+	espDistance = 900,
+	-- world
+	teleportOffset = true,
+	fullbright = false,
+	noclip = false,
+	-- combat
+	autoAttack = false,
+	attackPlayers = false,
+	attackMonsters = true,
+	attackRange = 45,
+	attackMode = "Auto",
+	attackPriority = "Closest",
+	attackKeys = "Auto",
+	-- utility
+	hideGameUi = false,
+	lowSpec = false,
+}
+
+-------------------------------------------------------------------------------
+-- config persistence
+-------------------------------------------------------------------------------
+local function encode(value)
+	local ok, out = pcall(HttpService.JSONEncode, HttpService, value)
+	return ok and out or nil
+end
+
+local function decode(text)
+	local ok, out = pcall(HttpService.JSONDecode, HttpService, text)
+	return ok and out or nil
+end
+
+local function saveConfig()
+	if type(writefile) ~= "function" then
+		return
+	end
+	local data = encode(Options)
+	if not data then
+		return
+	end
+	pcall(function()
+		if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder("gluesea") then
+			makefolder("gluesea")
+		end
+		writefile(CONFIG.SAVE_FILE, data)
+	end)
+end
+
+local function loadConfig()
+	if type(isfile) ~= "function" or type(readfile) ~= "function" then
+		return
+	end
+	pcall(function()
+		if isfile(CONFIG.SAVE_FILE) then
+			local parsed = decode(readfile(CONFIG.SAVE_FILE))
+			if type(parsed) == "table" then
+				for key, value in pairs(parsed) do
+					if Options[key] ~= nil and type(value) == type(Options[key]) then
+						Options[key] = value
+					end
+				end
+			end
+		end
+	end)
+end
+
+loadConfig()
+
+local function bind(instance, signal, handler)
+	local connection = instance[signal]:Connect(handler)
+	State.connections[#State.connections + 1] = connection
+	return connection
+end
+
+-------------------------------------------------------------------------------
+-- UI shell
+-------------------------------------------------------------------------------
+local Window = Library:CreateWindow({
+	Title = CONFIG.PANEL_NAME,
+	Subtitle = CONFIG.PANEL_SUBTITLE,
+})
+
+local VisualsTab = Window:AddTab({ Name = "Visuals", Icon = "Eye" })
+local WorldTab = Window:AddTab({ Name = "World", Icon = "Map" })
+local CombatTab = Window:AddTab({ Name = "Combat", Icon = "Crosshair" })
+local UtilityTab = Window:AddTab({ Name = "Utility", Icon = "Settings" })
+local IntelTab = Window:AddTab({ Name = "Intel", Icon = "Activity" })
+
+local function toggle(tab, name, key, callback)
+	local control = tab:AddToggle({
+		Name = name,
+		Default = Options[key] == true,
+		Callback = function(value)
+			Options[key] = value
+			saveConfig()
+			if callback then
+				callback(value)
+			end
+		end,
+	})
+	return control
+end
+
+local function slider(tab, name, key, min, max, step, suffix, callback)
+	local control = tab:AddSlider({
+		Name = name,
+		Min = min,
+		Max = max,
+		Step = step,
+		Default = Options[key] or min,
+		Suffix = suffix,
+		Callback = function(value)
+			Options[key] = value
+			saveConfig()
+			if callback then
+				callback(value)
+			end
+		end,
+	})
+	return control
+end
+
+-------------------------------------------------------------------------------
+-- ESP core
+-------------------------------------------------------------------------------
+local espGui = Instance.new("ScreenGui")
+espGui.Name = "GlueSeaESP"
+espGui.ResetOnSpawn = false
+espGui.IgnoreGuiInset = true
+espGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+do
+	local parent = (type(gethui) == "function" and gethui()) or game:GetService("CoreGui")
+	local ok = pcall(function()
+		espGui.Parent = parent
+	end)
+	if not ok then
+		espGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+	end
+end
+
+local function newBillboard(adornee, kind, title)
+	local billboard = Instance.new("BillboardGui")
+	billboard.Name = "GlueSea_" .. kind
+	billboard.Adornee = adornee
+	billboard.AlwaysOnTop = true
+	billboard.LightInfluence = 0
+	billboard.Size = UDim2.fromOffset(190, 40)
+	billboard.StudsOffsetWorldSpace = Vector3.new(0, 2.2, 0)
+	billboard.MaxDistance = Options.espDistance * 3.5
+	billboard.Parent = espGui
+
+	local nameLabel = Instance.new("TextLabel")
+	nameLabel.Name = "Title"
+	nameLabel.BackgroundTransparency = 1
+	nameLabel.Size = UDim2.new(1, 0, 0, 16)
+	nameLabel.Font = Enum.Font.GothamBold
+	nameLabel.TextSize = 13
+	nameLabel.TextColor3 = COLORS[kind] or COLORS.text
+	nameLabel.TextStrokeTransparency = 0.4
+	nameLabel.Text = title or ""
+	nameLabel.Parent = billboard
+
+	local infoLabel = Instance.new("TextLabel")
+	infoLabel.Name = "Info"
+	infoLabel.BackgroundTransparency = 1
+	infoLabel.Position = UDim2.fromOffset(0, 16)
+	infoLabel.Size = UDim2.new(1, 0, 0, 14)
+	infoLabel.Font = Enum.Font.Gotham
+	infoLabel.TextSize = 11
+	infoLabel.TextColor3 = COLORS.muted
+	infoLabel.TextStrokeTransparency = 0.4
+	infoLabel.Text = ""
+	infoLabel.Parent = billboard
+
+	return billboard, nameLabel, infoLabel
+end
+
+local function addHighlight(target, kind)
+	if not Options.highlight or not target or not target.Parent then
+		return nil
+	end
+	local highlight = Instance.new("Highlight")
+	highlight.Name = "GlueSeaHL"
+	highlight.Adornee = target
+	highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	highlight.FillColor = COLORS[kind] or COLORS.text
+	highlight.FillTransparency = 0.78
+	highlight.OutlineColor = COLORS[kind] or COLORS.text
+	highlight.OutlineTransparency = 0.25
+	highlight.Parent = espGui
+	return highlight
+end
+
+local function removeEsp(instance)
+	local entry = State.esp[instance]
+	if entry then
+		pcall(function()
+			if entry.billboard then
+				entry.billboard:Destroy()
+			end
+			if entry.highlight then
+				entry.highlight:Destroy()
+			end
+		end)
+		State.esp[instance] = nil
+	end
+end
+
+local function clearAllEsp()
+	for instance in pairs(State.esp) do
+		removeEsp(instance)
+	end
+end
+
+local function applyEsp(instance, adornee, kind, title, info)
+	if not instance or not adornee then
+		return
+	end
+	local entry = State.esp[instance]
+	if not entry then
+		local billboard, titleLabel, infoLabel = newBillboard(adornee, kind, title)
+		entry = {
+			billboard = billboard,
+			title = titleLabel,
+			info = infoLabel,
+			highlight = addHighlight(instance, kind),
+			kind = kind,
+		}
+		State.esp[instance] = entry
+	end
+	entry.billboard.Adornee = adornee
+	entry.billboard.MaxDistance = Options.espDistance * 3.5
+	entry.title.Text = title or ""
+	entry.info.Text = info or ""
+end
+
+local function positionOf(instance)
+	if not instance then
+		return nil
+	end
+	if instance:IsA("BasePart") then
+		return instance.Position
+	end
+	local root = instance:FindFirstChild("HumanoidRootPart") or instance:FindFirstChild("Head")
+	if root and root:IsA("BasePart") then
+		return root.Position
+	end
+	if instance:IsA("Model") then
+		local ok, pivot = pcall(function()
+			return instance:GetPivot().Position
+		end)
+		return ok and pivot or nil
+	end
+	return nil
+end
+
+local function myPosition()
+	local character = LocalPlayer.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	return root and root.Position or nil
+end
+
+local function healthText(humanoid)
+	if not humanoid then
+		return "HP ?"
+	end
+	return string.format("HP %d/%d", math.floor(humanoid.Health + 0.5), math.floor(humanoid.MaxHealth + 0.5))
+end
+
+local function heldFruit(character)
+	if not character then
+		return nil
+	end
+	local names = {}
+	for _, tool in ipairs(character:GetChildren()) do
+		if tool:IsA("Tool") then
+			local fruit = tool:GetAttribute("FruitName")
+			if type(fruit) == "string" and fruit ~= "" then
+				names[#names + 1] = fruit
+			end
+		end
+	end
+	local backpack = LocalPlayer:FindFirstChild("Backpack")
+	if backpack then
+		-- keep list cheap: only character tools matter for ESP on others
+	end
+	return #names > 0 and table.concat(names, ", ") or nil
+end
+
+local function playerInfo(player, distance)
+	local stats = GameData.playerStats(player)
+	local bits = {}
+	bits[#bits + 1] = string.format("%.0fm", distance)
+	if stats.Level then
+		bits[#bits + 1] = "Lv " .. tostring(stats.Level)
+	end
+	if stats.Race then
+		bits[#bits + 1] = tostring(stats.Race)
+	end
+	if stats.Bounty then
+		bits[#bits + 1] = "$" .. tostring(stats.Bounty)
+	end
+	if stats.BusoLevel and stats.BusoLevel > 0 then
+		bits[#bits + 1] = "Buso " .. tostring(stats.BusoLevel)
+	end
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if humanoid then
+		bits[#bits + 1] = healthText(humanoid)
+	end
+	local fruit = heldFruit(character)
+	if fruit then
+		bits[#bits + 1] = fruit
+	end
+	return table.concat(bits, "  ")
+end
+
+local function updatePlayers(myPos)
+	if not (Options.espEnabled and Options.playerEsp) then
+		return
+	end
+	for _, player in ipairs(Players:GetPlayers()) do
+		if player ~= LocalPlayer then
+			local character = player.Character
+			local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+			local root = character and (character:FindFirstChild("HumanoidRootPart") or character:FindFirstChild("Head"))
+			if humanoid and humanoid.Health > 0 and root then
+				local distance = GameData.meters((root.Position - myPos).Magnitude)
+				if distance <= Options.espDistance then
+					local name = player.DisplayName ~= "" and player.DisplayName or player.Name
+					applyEsp(character, root, "player", string.upper(name), playerInfo(player, distance))
+				else
+					removeEsp(character)
+				end
+			elseif character then
+				removeEsp(character)
+			end
+		end
+	end
+end
+
+local function updateMonsters(myPos)
+	local map = Workspace:FindFirstChild("Map")
+	local monsters = map and map:FindFirstChild("Monsters")
+	if not (Options.espEnabled and Options.monsterEsp) then
+		return
+	end
+	if not monsters then
+		return
+	end
+	for _, model in ipairs(monsters:GetChildren()) do
+		local humanoid = model:FindFirstChildOfClass("Humanoid")
+		local root = model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Head")
+		if humanoid and root and humanoid.Health > 0 then
+			local base, level = GameData.parseMonster(model.Name)
+			level = level or 0
+			if level >= Options.monsterMinLv and level <= Options.monsterMaxLv then
+				local distance = GameData.meters((root.Position - myPos).Magnitude)
+				if distance <= Options.espDistance then
+					local sleeping = model:GetAttribute("AISleep") == true and " zZ" or ""
+					applyEsp(
+						model,
+						root,
+						"monster",
+						string.format("%s [Lv %d]", base, level),
+						string.format("%s  %.0fm%s", healthText(humanoid), distance, sleeping)
+					)
+				else
+					removeEsp(model)
+				end
+			else
+				removeEsp(model)
+			end
+		else
+			removeEsp(model)
+		end
+	end
+end
+
+local function updateFruits(myPos)
+	local map = Workspace:FindFirstChild("Map")
+	local fruits = map and map:FindFirstChild("SpawnedFruits")
+	if not (Options.espEnabled and Options.fruitEsp) then
+		return
+	end
+	if not fruits then
+		return
+	end
+	for _, object in ipairs(fruits:GetChildren()) do
+		local position = positionOf(object)
+		if position then
+			local distance = GameData.meters((position - myPos).Magnitude)
+			if distance <= Options.espDistance then
+				local display = (string.gsub(object.Name, " Fruit$", ""))
+				applyEsp(object, object, "fruit", display .. " Fruit", string.format("%.0fm", distance))
+			else
+				removeEsp(object)
+			end
+		end
+	end
+end
+
+local function updateNpcs(myPos)
+	if not (Options.espEnabled and Options.npcEsp) then
+		return
+	end
+	local map = Workspace:FindFirstChild("Map")
+	if not map then
+		return
+	end
+	for _, folderName in ipairs({ "QuestNpc", "WorldNpc", "MapNpc" }) do
+		local folder = map:FindFirstChild(folderName)
+		if folder then
+			for _, model in ipairs(folder:GetChildren()) do
+				local position = positionOf(model)
+				if position then
+					local distance = GameData.meters((position - myPos).Magnitude)
+					if distance <= Options.espDistance then
+						applyEsp(model, model, "npc", model.Name, string.format("%.0fm  %s", distance, folderName))
+					else
+						removeEsp(model)
+					end
+				end
+			end
+		end
+	end
+end
+
+local CollectionService = game:GetService("CollectionService")
+
+local function updateBoats(myPos)
+	if not (Options.espEnabled and Options.boatEsp) then
+		return
+	end
+	local tagged = CollectionService:GetTagged("BoatVehicle")
+	for _, object in ipairs(tagged) do
+		if object:IsA("Model") then
+			local position = positionOf(object)
+			if position then
+				local distance = GameData.meters((position - myPos).Magnitude)
+				if distance <= Options.espDistance then
+					applyEsp(object, object, "boat", object.Name, string.format("%.0fm", distance))
+				else
+					removeEsp(object)
+				end
+			end
+		end
+	end
+end
+
+local function updateEsp()
+	local myPos = myPosition()
+	if not myPos then
+		clearAllEsp()
+		return
+	end
+	if not Options.espEnabled then
+		clearAllEsp()
+		return
+	end
+	-- sweep stale entries (dead/respawned targets)
+	for instance, entry in pairs(State.esp) do
+		if instance.Parent == nil or (entry.billboard and entry.billboard.Adornee == nil) then
+			removeEsp(instance)
+		end
+	end
+	updatePlayers(myPos)
+	updateMonsters(myPos)
+	updateFruits(myPos)
+	updateNpcs(myPos)
+	if Options.boatEsp then
+		updateBoats(myPos)
+	end
+end
+
+-------------------------------------------------------------------------------
+-- Visuals tab
+-------------------------------------------------------------------------------
+toggle(VisualsTab, "Master ESP", "espEnabled", function(value)
+	if not value then
+		clearAllEsp()
+	end
+end)
+toggle(VisualsTab, "Player ESP", "playerEsp")
+toggle(VisualsTab, "Monster ESP", "monsterEsp")
+toggle(VisualsTab, "Fruit ESP", "fruitEsp")
+toggle(VisualsTab, "NPC ESP", "npcEsp")
+toggle(VisualsTab, "Boat ESP", "boatEsp")
+toggle(VisualsTab, "Highlight", "highlight", function()
+	clearAllEsp()
+end)
+slider(VisualsTab, "ESP distance", "espDistance", 100, 3000, 50, "m")
+slider(VisualsTab, "Monster min level", "monsterMinLv", 0, 4200, 50, "")
+slider(VisualsTab, "Monster max level", "monsterMaxLv", 0, 4200, 50, "")
+
+local radar = VisualsTab:AddRadar({ Title = "Radar", Size = 200 })
+local RADAR_RANGE = 300
+
+local function updateRadar()
+	local myPos = myPosition()
+	if not myPos then
+		return
+	end
+	local markers = {}
+	for _, player in ipairs(Players:GetPlayers()) do
+		if player ~= LocalPlayer then
+			local character = player.Character
+			local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+			local root = character and character:FindFirstChild("HumanoidRootPart")
+			if humanoid and root and humanoid.Health > 0 then
+				local delta = root.Position - myPos
+				local distance = GameData.meters(delta.Magnitude)
+				if distance <= RADAR_RANGE then
+					markers[#markers + 1] = {
+						X = delta.X / (RADAR_RANGE * 3.5),
+						Y = delta.Z / (RADAR_RANGE * 3.5),
+						Color = COLORS.player,
+						Size = 6,
+					}
+				end
+			end
+		end
+	end
+	local map = Workspace:FindFirstChild("Map")
+	local monsters = map and map:FindFirstChild("Monsters")
+	if monsters then
+		for _, model in ipairs(monsters:GetChildren()) do
+			local humanoid = model:FindFirstChildOfClass("Humanoid")
+			local root = model:FindFirstChild("HumanoidRootPart")
+			if humanoid and root and humanoid.Health > 0 then
+				local delta = root.Position - myPos
+				if GameData.meters(delta.Magnitude) <= RADAR_RANGE then
+					markers[#markers + 1] = {
+						X = delta.X / (RADAR_RANGE * 3.5),
+						Y = delta.Z / (RADAR_RANGE * 3.5),
+						Color = COLORS.monster,
+						Size = 3,
+					}
+				end
+			end
+		end
+	end
+	radar:SetRange(RADAR_RANGE .. "m")
+	radar:SetMarkers(markers)
+end
+
+-------------------------------------------------------------------------------
+-- World tab
+-------------------------------------------------------------------------------
+local teleportOffset = true
+
+local function teleportTo(position)
+	local character = LocalPlayer.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if not root then
+		Window:Notify({ Title = "Teleport", Text = "Character not loaded", Color = COLORS.player })
+		return
+	end
+	local target = position
+	if Options.teleportOffset then
+		target = position + Vector3.new(0, 3, 0)
+	end
+	pcall(function()
+		root.CFrame = CFrame.new(target)
+	end)
+end
+
+local function islandsFromGame()
+	local rows = {}
+	for _, island in ipairs(GameData.islands) do
+		rows[#rows + 1] = {
+			Left = island.Name,
+			Right = island.Level,
+			LeftColor = COLORS.npc,
+		}
+	end
+	return rows
+end
+
+local islandList = WorldTab:AddList({
+	Title = "Islands",
+	MaxRows = 19,
+	OnClick = function(row, index)
+		local island = GameData.islands[index]
+		if island then
+			teleportTo(island.Pos)
+			Window:Notify({ Title = "Teleport", Text = island.Name, Color = COLORS.fruit })
+		end
+	end,
+})
+islandList:SetRows(islandsFromGame())
+
+local categoryRows = {}
+for _, category in ipairs(GameData.categories()) do
+	categoryRows[#categoryRows + 1] = category.Name
+end
+if #categoryRows == 0 then
+	categoryRows = { "Swords", "Fruits", "Quests", "Bosses" }
+end
+
+local allPoints = GameData.mapPoints()
+local pointFilter = ""
+local pointList
+local function refreshPoints(categoryName)
+	local rows = {}
+	local indexMap = {}
+	for _, point in ipairs(allPoints) do
+		local matchesCategory = categoryName == "All" or point.Category == categoryName
+		local matchesSearch = pointFilter == ""
+			or string.find(string.lower(point.Name), string.lower(pointFilter), 1, true) ~= nil
+		if matchesCategory and matchesSearch then
+			rows[#rows + 1] = {
+				Left = point.Name,
+				Right = point.Detail or "",
+				LeftColor = COLORS.text,
+			}
+			indexMap[#rows] = point
+		end
+	end
+	if pointList then
+		pointList:SetRows(rows)
+	end
+	pointList._indexMap = indexMap
+end
+
+pointList = WorldTab:AddList({
+	Title = "Map points",
+	MaxRows = 14,
+	OnClick = function(_, index)
+		local point = pointList._indexMap and pointList._indexMap[index]
+		if point then
+			teleportTo(point.Pos)
+			Window:Notify({ Title = "Teleport", Text = point.Name, Color = COLORS.fruit })
+		end
+	end,
+})
+
+local categorySelect = WorldTab:AddAccordion({
+	Name = "Point category",
+	Options = { "All", table.unpack(categoryRows) },
+	Default = "All",
+	Callback = function(value)
+		refreshPoints(value)
+	end,
+})
+
+WorldTab:AddSearchBar({
+	Title = "Find a point",
+	Placeholder = "Sword, boss, quest...",
+	Callback = function(text)
+		pointFilter = text
+		refreshPoints(categorySelect:Get() or "All")
+	end,
+})
+
+refreshPoints("All")
+
+toggle(WorldTab, "Fullbright", "fullbright", function(value)
+	if value then
+		if not State.lightingBackup then
+			State.lightingBackup = {
+				Brightness = Lighting.Brightness,
+				ClockTime = Lighting.ClockTime,
+				Ambient = Lighting.Ambient,
+				OutdoorAmbient = Lighting.OutdoorAmbient,
+				FogEnd = Lighting.FogEnd,
+				GlobalShadows = Lighting.GlobalShadows,
+			}
+		end
+		Lighting.Brightness = 2
+		Lighting.ClockTime = 12
+		Lighting.Ambient = Color3.fromRGB(160, 160, 160)
+		Lighting.OutdoorAmbient = Color3.fromRGB(160, 160, 160)
+		Lighting.FogEnd = 100000
+		Lighting.GlobalShadows = false
+	elseif State.lightingBackup then
+		for key, value in pairs(State.lightingBackup) do
+			pcall(function()
+				Lighting[key] = value
+			end)
+		end
+		State.lightingBackup = nil
+	end
+end)
+
+-------------------------------------------------------------------------------
+-- Combat tab
+-------------------------------------------------------------------------------
+local attackModeSelect, attackPrioritySelect, attackKeySelect
+
+local function equippedTool()
+	local character = LocalPlayer.Character
+	return character and character:FindFirstChildOfClass("Tool") or nil
+end
+
+local function candidateTargets(myPos)
+	local targets = {}
+	if Options.attackPlayers then
+		for _, player in ipairs(Players:GetPlayers()) do
+			if player ~= LocalPlayer then
+				local character = player.Character
+				local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+				local root = character and character:FindFirstChild("HumanoidRootPart")
+				if humanoid and root and humanoid.Health > 0 then
+					local distance = GameData.meters((root.Position - myPos).Magnitude)
+					if distance <= Options.attackRange then
+						targets[#targets + 1] = {
+							root = root,
+							humanoid = humanoid,
+							distance = distance,
+							kind = "player",
+						}
+					end
+				end
+			end
+		end
+	end
+	if Options.attackMonsters then
+		local map = Workspace:FindFirstChild("Map")
+		local monsters = map and map:FindFirstChild("Monsters")
+		if monsters then
+			for _, model in ipairs(monsters:GetChildren()) do
+				local humanoid = model:FindFirstChildOfClass("Humanoid")
+				local root = model:FindFirstChild("HumanoidRootPart")
+				if humanoid and root and humanoid.Health > 0 then
+					local distance = GameData.meters((root.Position - myPos).Magnitude)
+					if distance <= Options.attackRange then
+						targets[#targets + 1] = {
+							root = root,
+							humanoid = humanoid,
+							distance = distance,
+							kind = "monster",
+						}
+					end
+				end
+			end
+		end
+	end
+	return targets
+end
+
+local function pickTarget(targets)
+	if #targets == 0 then
+		return nil
+	end
+	local chosen = targets[1]
+	for _, target in ipairs(targets) do
+		if Options.attackPriority == "Lowest HP" then
+			if target.humanoid.Health < chosen.humanoid.Health then
+				chosen = target
+			end
+		elseif target.distance < chosen.distance then
+			chosen = target
+		end
+	end
+	return chosen
+end
+
+local function aimAt(root)
+	local position = root.Position
+	local ok, velocity = pcall(function()
+		return root.AssemblyLinearVelocity
+	end)
+	if ok and velocity then
+		position = position + velocity * 0.12
+	end
+	return position
+end
+
+local function pickKeys(kind, name)
+	if Options.attackKeys ~= "Auto" then
+		return { Options.attackKeys }
+	end
+	local skills = GameData.skillsFor(kind, name)
+	local keys = {}
+	for _, key in ipairs(GameData.SKILL_KEYS) do
+		if skills[key] then
+			keys[#keys + 1] = key
+		end
+	end
+	return keys
+end
+
+local function attemptAttack()
+	if not Options.autoAttack then
+		return
+	end
+	if not Networks then
+		return
+	end
+	local character = LocalPlayer.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if not humanoid or humanoid.Health <= 0 then
+		return
+	end
+	if character:GetAttribute("SpeedCap") == 0 then
+		return
+	end
+	local okBoat, onBoat = pcall(function()
+		return Networks.IsOnBoat and Networks.IsOnBoat(LocalPlayer)
+	end)
+	if okBoat and onBoat then
+		return
+	end
+	local tool = equippedTool()
+	if not tool then
+		return
+	end
+	local kind, name = GameData.toolInfo(tool)
+	if not kind then
+		return
+	end
+	if Options.attackMode ~= "Auto" and Options.attackMode ~= kind then
+		return
+	end
+	local myPos = myPosition()
+	if not myPos then
+		return
+	end
+	local target = pickTarget(candidateTargets(myPos))
+	if not target then
+		return
+	end
+	local aim = aimAt(target.root)
+	local keys = pickKeys(kind, name)
+	local channel = kind == "Fruit" and "FruitCast" or (kind == "Sword" and "SwordCast" or "MeleeCast")
+	local payloadKey = kind == "Fruit" and "Fruit" or (kind == "Sword" and "Fruit" or "Melee")
+	for _, key in ipairs(keys) do
+		if GameData.cooldownRemaining(name, key) <= 0 then
+			local payload = { Skill = key, MouseHit = aim }
+			payload[payloadKey] = name
+			local ok = send(channel, payload)
+			if ok then
+				State.lastAttack = os.clock()
+			end
+			break
+		end
+	end
+end
+
+attackModeSelect = CombatTab:AddAccordion({
+	Name = "Weapon mode",
+	Options = { "Auto", "Sword", "Melee", "Fruit" },
+	Default = Options.attackMode,
+	Callback = function(value)
+		Options.attackMode = value
+		saveConfig()
+	end,
+})
+attackPrioritySelect = CombatTab:AddAccordion({
+	Name = "Target priority",
+	Options = { "Closest", "Lowest HP" },
+	Default = Options.attackPriority,
+	Callback = function(value)
+		Options.attackPriority = value
+		saveConfig()
+	end,
+})
+attackKeySelect = CombatTab:AddAccordion({
+	Name = "Skill key",
+	Options = { "Auto", "Z", "X", "C", "V", "E", "F" },
+	Default = Options.attackKeys,
+	Callback = function(value)
+		Options.attackKeys = value
+		saveConfig()
+	end,
+})
+
+toggle(CombatTab, "Auto attack", "autoAttack", function(value)
+	if value then
+		Window:Notify({ Title = "Combat", Text = "Auto attack on (client-side casting)", Color = COLORS.fruit })
+	end
+end)
+toggle(CombatTab, "Attack players", "attackPlayers")
+toggle(CombatTab, "Attack monsters", "attackMonsters")
+slider(CombatTab, "Attack range", "attackRange", 10, 200, 5, "m")
+
+local cooldownList = CombatTab:AddList({ Title = "Cooldowns", MaxRows = 8 })
+local function updateCooldowns()
+	local tool = equippedTool()
+	if not tool then
+		cooldownList:SetRows({ { Left = "No tool equipped", Right = "" } })
+		return
+	end
+	local kind, name = GameData.toolInfo(tool)
+	if not kind then
+		cooldownList:SetRows({ { Left = tool.Name .. " (not a skill tool)", Right = "" } })
+		return
+	end
+	local rows = {}
+	for _, key in ipairs(GameData.SKILL_KEYS) do
+		local skill = GameData.skillsFor(kind, name)[key]
+		if skill then
+			local remaining = GameData.cooldownRemaining(name, key)
+			rows[#rows + 1] = {
+				Left = string.format("%s  %s", key, skill.Name or ""),
+				Right = remaining > 0 and string.format("%.1fs", remaining) or "ready",
+				RightColor = remaining > 0 and COLORS.player or COLORS.fruit,
+			}
+		end
+	end
+	cooldownList:SetRows(rows)
+end
+
+-------------------------------------------------------------------------------
+-- Utility tab
+-------------------------------------------------------------------------------
+local serverRows = {}
+local serverJobs = {}
+local joinServer
+
+local serverList = UtilityTab:AddList({
+	Title = "Servers",
+	MaxRows = 10,
+	OnClick = function(_, index)
+		joinServer(serverJobs[index])
+	end,
+})
+
+joinServer = function(jobId)
+	if not jobId then
+		return
+	end
+	local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+	local folder = remotes and remotes:FindFirstChild("ServerListRemotes")
+	local join = folder and folder:FindFirstChild("JoinServer")
+	if not join then
+		Window:Notify({ Title = "Server", Text = "JoinServer remote missing", Color = COLORS.player })
+		return
+	end
+	local ok, err = pcall(function()
+		return join:InvokeServer(jobId)
+	end)
+	Window:Notify({
+		Title = "Server",
+		Text = ok and "Join requested" or ("Join failed: " .. tostring(err)),
+		Color = ok and COLORS.fruit or COLORS.player,
+	})
+end
+
+local function refreshServers()
+	local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+	local folder = remotes and remotes:FindFirstChild("ServerListRemotes")
+	local getServers = folder and folder:FindFirstChild("GetServers")
+	if not getServers then
+		serverList:SetRows({ { Left = "GetServers remote missing", Right = "" } })
+		return
+	end
+	local ok, result = pcall(function()
+		return getServers:InvokeServer()
+	end)
+	if not ok or type(result) ~= "table" then
+		serverList:SetRows({ { Left = "Server list unavailable", Right = tostring(result) } })
+		return
+	end
+	serverRows = {}
+	serverJobs = {}
+	local servers = result.Servers or result
+	local index = 0
+	for jobId, info in pairs(servers) do
+		if type(jobId) == "string" and type(info) == "table" then
+			index += 1
+			if index <= 10 then
+				serverRows[#serverRows + 1] = {
+					Left = string.format("%s  %s/%s", tostring(info.Region or "?"), tostring(info.Players or "?"), tostring(info.MaxPlayers or "?")),
+					Right = string.sub(jobId, 1, 8),
+				}
+				serverJobs[#serverJobs + 1] = jobId
+			end
+		end
+	end
+	if #serverRows == 0 then
+		serverRows = { { Left = "No servers returned", Right = "" } }
+	end
+	serverList:SetRows(serverRows)
+end
+
+serverList:SetRows({ { Left = "Press Refresh", Right = "" } })
+
+UtilityTab:AddButton({
+	Name = "Refresh servers",
+	Callback = refreshServers,
+})
+
+local typedJob = ""
+UtilityTab:AddSearchBar({
+	Title = "Join by JobId",
+	Placeholder = "paste job id...",
+	Callback = function(text)
+		typedJob = text
+	end,
+})
+UtilityTab:AddButton({
+	Name = "Join typed JobId",
+	Callback = function()
+		joinServer(typedJob)
+	end,
+})
+UtilityTab:AddButton({
+	Name = "Join best server (1st)",
+	Callback = function()
+		joinServer(serverJobs[1])
+	end,
+})
+UtilityTab:AddButton({
+	Name = "Rejoin this server",
+	Callback = function()
+		pcall(function()
+			game:GetService("TeleportService"):Teleport(game.PlaceId, LocalPlayer)
+		end)
+	end,
+})
+
+toggle(UtilityTab, "Hide game UI", "hideGameUi", function(value)
+	local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+	if not playerGui then
+		return
+	end
+	if value then
+		for _, child in ipairs(playerGui:GetChildren()) do
+			if child:IsA("ScreenGui") and child ~= espGui and child.Enabled then
+				State.uiHidden[child] = true
+				child.Enabled = false
+			end
+		end
+	else
+		for gui in pairs(State.uiHidden) do
+			pcall(function()
+				gui.Enabled = true
+			end)
+		end
+		table.clear(State.uiHidden)
+	end
+end)
+
+toggle(UtilityTab, "LowSpec mode", "lowSpec", function(value)
+	pcall(function()
+		LocalPlayer:SetAttribute("LowSpec", value)
+	end)
+end)
+
+toggle(UtilityTab, "Noclip", "noclip", function(value)
+	State.noclip = value
+	if not value then
+		local character = LocalPlayer.Character
+		if character then
+			for _, part in ipairs(character:GetDescendants()) do
+				if part:IsA("BasePart") and not part:IsA("Terrain") then
+					pcall(function()
+						part.CanCollide = true
+					end)
+				end
+			end
+		end
+	end
+end)
+
+local pityList = UtilityTab:AddList({ Title = "Pity / tokens", MaxRows = 10 })
+local function updatePity()
+	local rows = {}
+	for _, attr in ipairs(LocalPlayer:GetAttributes()) do
+		if type(attr) == "string" and (string.find(attr, "Pity", 1, true) or attr == "THB") then
+			rows[#rows + 1] = { Left = attr, Right = tostring(LocalPlayer:GetAttribute(attr)) }
+		end
+	end
+	table.sort(rows, function(a, b)
+		return a.Left < b.Left
+	end)
+	pityList:SetRows(rows)
+end
+
+-------------------------------------------------------------------------------
+-- Intel tab
+-------------------------------------------------------------------------------
+local channelList = IntelTab:AddList({ Title = "Channels (142)", MaxRows = 12 })
+local function updateChannels()
+	local rows = {}
+	local channels = GameData.channels()
+	if #channels == 0 then
+		channelList:SetRows({ { Left = "NetworksTemplate not readable", Right = "" } })
+		return
+	end
+	for _, channel in ipairs(channels) do
+		rows[#rows + 1] = {
+			Left = channel.name,
+			Right = channel.types .. (channel.unreliable and " U" or ""),
+		}
+	end
+	channelList:SetRows(rows)
+end
+updateChannels()
+
+IntelTab:AddButton({
+	Name = "Reload channels",
+	Callback = updateChannels,
+})
+
+local feedList = IntelTab:AddList({ Title = "Dump feed", MaxRows = 8 })
+local function updateFeed()
+	if type(Feed) ~= "table" or type(Feed.rows) ~= "function" then
+		feedList:SetRows({ { Left = "datafeed.lua not loaded", Right = "" } })
+		return
+	end
+	local ok, rows = pcall(Feed.rows, 8)
+	feedList:SetRows(ok and rows or { { Left = "Feed error", Right = "" } })
+end
+IntelTab:AddButton({ Name = "Rescan dump feed", Callback = function()
+	pcall(function()
+		Feed.rescan()
+	end)
+	updateFeed()
+end })
+pcall(function()
+	if type(Feed) == "table" and type(Feed.onChanged) == "function" then
+		State.connections[#State.connections + 1] = Feed.onChanged(function()
+			updateFeed()
+		end)
+	end
+end)
+updateFeed()
+
+local replicaList = IntelTab:AddList({ Title = "Replica (PlayerData)", MaxRows = 10 })
+local function updateReplica()
+	local data, err = GameData.replicaData()
+	local rows = {}
+	for key, value in pairs(data) do
+		rows[#rows + 1] = { Left = tostring(key), Right = tostring(value) }
+	end
+	if #rows == 0 then
+		rows[1] = { Left = err or "Replica store not exposed", Right = "" }
+	end
+	replicaList:SetRows(rows)
+end
+IntelTab:AddButton({ Name = "Refresh replica", Callback = updateReplica })
+
+local statLabel = IntelTab:AddLabel({ Text = "booting...", Name = "Stats" })
+
+-------------------------------------------------------------------------------
+-- loops
+-------------------------------------------------------------------------------
+local espAccumulator, radarAccumulator, cooldownAccumulator, attrsAccumulator, statsAccumulator = 0, 0, 0, 0, 0
+local frames, fpsClock = 0, os.clock()
+
+bind(RunService, "Heartbeat", function(delta)
+	if Options.noclip then
+		local character = LocalPlayer.Character
+		if character then
+			for _, part in ipairs(character:GetDescendants()) do
+				if part:IsA("BasePart") and part.CanCollide then
+					part.CanCollide = false
+				end
+			end
+		end
+	end
+
+	espAccumulator += delta
+	if espAccumulator >= 0.08 then
+		espAccumulator = 0
+		pcall(updateEsp)
+	end
+
+	radarAccumulator += delta
+	if radarAccumulator >= 0.25 then
+		radarAccumulator = 0
+		pcall(updateRadar)
+	end
+
+	cooldownAccumulator += delta
+	if cooldownAccumulator >= 0.2 then
+		cooldownAccumulator = 0
+		pcall(updateCooldowns)
+		pcall(attemptAttack)
+	end
+
+	attrsAccumulator += delta
+	if attrsAccumulator >= 1 then
+		attrsAccumulator = 0
+		pcall(updatePity)
+	end
+
+	statsAccumulator += delta
+	frames += 1
+	if statsAccumulator >= 1 then
+		statsAccumulator = 0
+		local now = os.clock()
+		local fps = frames / math.max(now - fpsClock, 1e-3)
+		frames, fpsClock = 0, now
+		local ping = "?"
+		pcall(function()
+			local network = Stats:FindFirstChild("Network")
+			local serverStats = network and network:FindFirstChild("ServerStatsItem")
+			local item = serverStats and serverStats:FindFirstChild("Data Ping")
+			if item then
+				ping = string.format("%.0fms", item:GetValue())
+			end
+		end)
+		pcall(function()
+			statLabel:Set(string.format("FPS %.0f   ping %s   place %s", fps, ping, tostring(game.PlaceId)))
+		end)
+	end
+end)
+
+bind(Players, "PlayerAdded", function()
+	updateEsp()
+end)
+
+bind(Players, "PlayerRemoving", function(player)
+	if player.Character then
+		removeEsp(player.Character)
+	end
+end)
+
+pcall(function()
+	LocalPlayer.CharacterAdded:Connect(function(character)
+		character:WaitForChild("HumanoidRootPart", 5)
+		updateEsp()
+	end)
+end)
+
+Window:Notify({
+	Title = "gluesea",
+	Text = "Loaded. Press F2 to toggle the panel.",
+	Color = Color3.fromHex("#22C55E"),
+})
+
+-------------------------------------------------------------------------------
+-- unload / single instance
+-------------------------------------------------------------------------------
+local function unload()
+	clearAllEsp()
+	for _, connection in ipairs(State.connections) do
+		pcall(function()
+			connection:Disconnect()
+		end)
+	end
+	State.connections = {}
+	if Options.fullbright and State.lightingBackup then
+		for key, value in pairs(State.lightingBackup) do
+			pcall(function()
+				Lighting[key] = value
+			end)
+		end
+	end
+	for gui in pairs(State.uiHidden) do
+		pcall(function()
+			gui.Enabled = true
+		end)
+	end
+	if Options.lowSpec then
+		pcall(function()
+			LocalPlayer:SetAttribute("LowSpec", false)
+		end)
+	end
+	pcall(function()
+		Window:Destroy()
+	end)
+	pcall(function()
+		espGui:Destroy()
+	end)
+	if genv then
+		genv().GlueSeaClient = nil
+	end
+end
+
+if genv then
+	genv().GlueSeaClient = {
+		Unload = unload,
+		Options = Options,
+		Window = Window,
+		Version = "0.1.0",
+	}
+end
+
+return {
+	Unload = unload,
+	Options = Options,
+}
