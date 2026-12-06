@@ -54,7 +54,7 @@ loadstring(readfile("C:/decay/gluesea-client/bootstrap.lua"))()
 
 - **Visuals**: ESP ผู้เล่น (Level/Race/Bounty/Buso/HP/ผลไม้ถือ), มอนสเตอร์ (`[ Lv N ]` + HP + AISleep + ช่วงเลเวล), fruit spawn, NPC quest/world/map, เรือ (tag `BoatVehicle`), radar 300m, Highlight, ระยะเมตร = studs/3.5
 - **World**: teleport 19 เกาะ + 105 map points (ค้นหา/หมวด), fullbright, noclip
-- **Combat**: auto-cast ตาม tool ที่ถือ (Sword/Fruit/Melee), เป้าใกล้สุด/HP ต่ำสุด, กันตอนอยู่บนเรือ/`SpeedCap=0`, เลือกคีย์หรือ auto ตาม config, cooldown จาก `CD_<item>_<key>` + `GetServerTimeNow()`
+- **Combat v2**: scheduler per-frame (no 0.2s tick), keys from SwordSkillInfo/MeleeSkillInfo/FruitSkillInfo (Keys), CD from CD_<entry>_<key> (absolute epoch + 0.15s tol), combo queue (length/delay), auto-face, M1 weave, gates SpeedCap/InFairZone/YukiFlying/boat, diagnostics gate/queue/last/err
 - **Utility**: server list (`GetServers`) + join (`JoinServer`) + join by JobId, ซ่อน GUI เกม, LowSpec, pity/token list
 - **Intel**: 142 channels + type, dump feed (rescan), replica viewer, FPS/ping
 
