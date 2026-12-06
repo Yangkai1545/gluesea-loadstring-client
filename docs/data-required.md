@@ -31,7 +31,11 @@ powershell -File C:\decay\explorer-dump\tools\import_dump.ps1 `
 | 3 | `attributes.tsv` / `values.tsv` / `props/` | `explorer-dump` | attribute + ค่า (owner, health, team, value …) |
 | 4 | `_REMOTES.tsv` → `REMOTES.md` | `explorer-dump` + `build_dataset.py` | ชื่อ remote + ฝั่ง receiver |
 | 5 | `scripts/` (decompile) + `manifest.tsv` | `solara-dumper` (`DUMP_TREE=false` ได้ เพราะ tree ซ้ำ) | โค้ดที่ยิง remote และชื่อ object ที่ client เรียก |
-| 6 | record `source=remotespy` (`kind=scripts`) | `remotespy` → F3 → Scripts → Scan Scripts | remote ที่ใช้จริงตอนเล่น (args/รูปแบบ) |
+| 6 | ✅ **ได้แล้ว 2026-12-06** — scan 35 บรรทัด (9 FireServer / 4 InvokeServer / 23 OnClientEvent) | `remotespy` v1.4.2 → Scripts → Scan Scripts | remote ที่ใช้จริงตอนเล่น |
+| 7 | **PlaceId + PlaceVersion** (`print(game.PlaceId, game.PlaceVersion)`) | จากเกม / `GAME.md` | ยืนยันว่า place ตรงกับ "Glue sea 4.9" — scan ยังไม่มี |
+
+> สรุป scan: `data/remotespy/script-scan_2026-12-06.md` (Replica + RemoteAsync + Cmdr + Boat/Horse/Boss/ServerList)
+> ยังขาด scripts จริงของ `RemoteAsync` / `ReplicaClient` / `BoatDriver` → reverse opcode ไม่ได้ถ้าไม่มี
 
 ## 3. ลำดับ
 

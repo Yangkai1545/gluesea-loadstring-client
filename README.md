@@ -3,10 +3,15 @@
 client สำหรับเกม **"Glue sea 4.9"** (ชื่อ/เวอร์ชันเกมยืนยันจากดัมป์ `GAME.md` + PlaceId)
 งานแบบเดียวกับ `decayclient/`: รัน **ในเกม** ผ่าน executor (Solara V3 + loadstring) — ไม่ใช่ tool บน PC
 
-## สถานะ: ⏸ รอข้อมูลดัมป์ (ยังไม่มีข้อมูลเกม)
+## สถานะ: 🟡 ได้ข้อมูลดัมป์แล้ว — รอ "ลุย"
 
-ยังไม่เขียนโค้ด เพราะตาม `AGENTS.md` §3.1.1 ห้ามเดา path / remote / ชื่อ object
-ทุกอย่างใน client ต้องมาจากดัมป์จริงของเกมนี้ — checklist อยู่ใน [`docs/data-required.md`](docs/data-required.md)
+- Place **120105249098353** (`meta.json` gameName = `Ugc`)
+- explorer dump: `data/explorer/run_20261206_191506/` (72,221 nodes, 56 remotes) — 2026-12-06 19:15
+- solara scripts: `solara_dump/run_20261206_191439` (893 scripts, กำลังรันตอนดัมป์)
+- สรุปข้อมูลจริง: [`docs/data-report.md`](docs/data-report.md)
+- แผนงาน P0–P6: [`docs/plan.md`](docs/plan.md)
+
+ยังไม่เขียนโค้ด client — รอผู้ใช้ยืนยันแผนก่อน
 
 ## โครงสร้าง
 
