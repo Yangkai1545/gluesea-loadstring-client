@@ -146,6 +146,13 @@ function GameData.toolInfo(tool)
 	if tool:GetAttribute("IsSword") == true then
 		return "Sword", name
 	end
+	-- the game marks equipped fruit tools with IsFruit; RawFruit items are food, not skills
+	if tool:GetAttribute("IsFruit") == true and tool:GetAttribute("RawFruit") ~= true then
+		return "Fruit", name
+	end
+	if tool:GetAttribute("RawFruit") == true then
+		return nil, nil
+	end
 	if classOf(GameData.config("Fruit"), name) then
 		return "Fruit", name
 	end
