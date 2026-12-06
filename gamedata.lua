@@ -233,7 +233,7 @@ function GameData.skillEntry(kind, tool)
 		tool.Name,
 		(string.gsub(tool.Name, " Fruit$", "")),
 	}
-	for _, candidate in ipairs(candidates) do
+	for _, candidate in candidates do
 		if type(candidate) == "string" and candidate ~= "" then
 			local entry = folder:FindFirstChild(candidate)
 			if not entry then

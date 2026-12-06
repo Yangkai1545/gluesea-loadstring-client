@@ -145,6 +145,21 @@ local replica, replicaErr = GameData.replicaData()
 check("replica degrades", next(replica) == nil)
 check("replica error text", type(replicaErr) == "string")
 
+-- skill info folder (SwordSkillInfo / FruitSkillInfo resolve) ----------------------
+local gomuTool = makeInstance("Tool", "Gomu", {}, {})
+gomuTool._attrs.IsFruit = true
+local gomuEntry = GameData.skillEntry("Fruit", gomuTool)
+check("skillEntry resolved", gomuEntry ~= nil)
+if gomuEntry then
+	eq("skillEntry name", gomuEntry.Name, "Gomu")
+	eq("skillEntry keys", gomuEntry:GetAttribute("Keys"), "ZXC")
+end
+local toolSkills = GameData.skillsForTool("Fruit", gomuTool)
+eq("skillsForTool Z name", toolSkills.Z and toolSkills.Z.Name, "Gum Gum Pistol")
+eq("skillsForTool X cd", toolSkills.X and toolSkills.X.Cooldown, 8)
+eq("skillsForTool V absent", toolSkills.V, nil)
+eq("toolInfo fruit attr", (GameData.toolInfo(gomuTool)), "Fruit")
+
 -- summary ------------------------------------------------------------------------
 print(string.format("__TEST_SUMMARY__ checks=%d failures=%d", passed + failed, failed))
 if failed > 0 then

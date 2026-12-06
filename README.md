@@ -80,6 +80,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\run_main_test.ps1
 
 ยังไม่ได้ทดสอบ: รันในเกมจริง (executor), server validation ของ auto-cast/server hop, UI บนจอจริง (offline test ไม่พิสูจน์ pixel)
 
+## Studio test (MCP)
+
+`powershell
+# ต้องเปิด Studio + Assistant > Manage MCP Servers > Enable Studio as MCP server
+python tools/build_studio_bundle.py        # dist/gluesea_studio_bundle.lua + .rbxmx
+python tools/studio_run.py 8               # fixtures -> play -> bundle -> console + screenshot -> cleanup
+`
+
+ผลทดสอบ 2026-12-06 (place exp test 121134977378897): UI เรนเดอร์ครบ 5 แท็บ, auto-equip ทํางาน,
+SwordCast Z + M1 Sword ถูกส่ง 5 ครั้ง, dummy โดนดาเมจ, screenshot ที่ dist/studio_gluesea_0.png
+
 ## ข้อมูลอ้างอิง
 
 - `docs/data-report.md` — ข้อมูลเกมจากดัมป์ (explorer run 20261206_191506 + solara 20261206_191439)

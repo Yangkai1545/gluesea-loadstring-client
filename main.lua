@@ -70,8 +70,8 @@ local State = {
 	lastAttack = 0,
 	dirty = false,
 	forceCast = false,
-	combat = { tool = "-", kind = "-", info = "-", gate = "-", target = "-", ready = "-", last = "-", err = "-", net = "-" },
-	cast = { queue = {}, localUntil = {}, target = nil, targetAt = 0, nextAt = 0 },
+	combat = { tool = "-", kind = "-", info = "-", gate = "-", target = "-", ready = "-", last = "-", err = "-", net = "-", hit = "-" },
+	cast = { queue = {}, localUntil = {}, target = nil, targetAt = 0, nextAt = 0, probe = nil },
 	flyBody = nil,
 }
 
@@ -1173,6 +1173,13 @@ local function combatTick()
 		return
 	end
 	local now = os.clock()
+	if Options.autoEquip then
+		local character = LocalPlayer.Character
+		local equipped = character and character:FindFirstChildOfClass("Tool")
+		if not equipped or not classifyTool(equipped) then
+			equipMatchingTool()
+		end
+	end
 	local gateOk, tool, kind = attackGate()
 	if not gateOk then
 		d.gate = tostring(tool)
@@ -1183,6 +1190,19 @@ local function combatTick()
 		end
 		State.cast.queue = {}
 		return
+	end
+	local probe = State.cast.probe
+	if probe and now - probe.at >= 0.8 then
+		local current = probe.humanoid and probe.humanoid.Health or 0
+		local delta = probe.health - current
+		if delta > 0 then
+			d.hit = string.format("%s -%.0f", probe.name, delta)
+		elseif probe.humanoid == nil or probe.humanoid.Parent == nil then
+			d.hit = probe.name .. " gone"
+		else
+			d.hit = "no damage (" .. probe.name .. ")"
+		end
+		State.cast.probe = nil
 	end
 	d.gate = "ok"
 	d.tool = tool.Name
@@ -1248,6 +1268,7 @@ local function combatTick()
 	if #queue > 0 then
 		if now >= (State.cast.nextAt or 0) then
 			local entry = table.remove(queue, 1)
+			State.cast.probe = { humanoid = target.humanoid, health = target.humanoid.Health, at = now, name = target.root.Parent and target.root.Parent.Name or "?" }
 			castSkill(kind, tool, entry.key, aim)
 			State.cast.nextAt = now + (Options.comboDelayMs or 90) / 1000
 			d.ready = entry.key
@@ -1585,7 +1606,7 @@ local function updateCombatLabels()
 	pcall(function()
 		combatToolLabel:Set(string.format("tool %s (%s) info %s  net %s", d.tool, d.kind, d.info, d.net))
 		combatTargetLabel:Set(string.format("gate %s  target %s", d.gate, d.target))
-		combatLastLabel:Set(string.format("ready %s  last %s  err %s", d.ready, d.last, d.err))
+		combatLastLabel:Set(string.format("ready %s  last %s  err %s  hit %s", d.ready, d.last, d.err, d.hit))
 	end)
 end
 
@@ -1728,17 +1749,17 @@ local function unload()
 	end
 end
 
-if genv then
-	genv().GlueSeaClient = {
-		Unload = unload,
-		Options = Options,
-		Window = Window,
-		Version = "0.2.0",
-	}
-end
-
-return {
+local api = {
 	Unload = unload,
 	Options = Options,
 	Window = Window,
+	State = State,
+	CombatTick = combatTick,
+	Version = "0.3.0",
 }
+
+if genv then
+	genv().GlueSeaClient = api
+end
+
+return api

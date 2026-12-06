@@ -186,7 +186,18 @@ Networks.__value = {
 	IsOnBoat = function() return false end,
 }
 
-local ReplicatedStorage = makeInstance("ReplicatedStorage", "ReplicatedStorage", { Config, NetworksTemplate, Networks })
+local gomuInfo = makeInstance("Configuration", "Gomu")
+gomuInfo._attrs = {
+	Keys = "ZXC",
+	Name_Z = "Gum Gum Pistol",
+	CD_Z = 4,
+	Dmg_Z = 40,
+	Name_X = "Gum Gum Bazooka",
+	CD_X = 8,
+	Dmg_X = 55,
+}
+local FruitSkillInfo = makeInstance("Folder", "FruitSkillInfo", { gomuInfo })
+local ReplicatedStorage = makeInstance("ReplicatedStorage", "ReplicatedStorage", { Config, NetworksTemplate, Networks, FruitSkillInfo })
 
 local Player = makeInstance("Player", "Tester")
 Player._attrs.Level = 4033
@@ -229,6 +240,7 @@ local Context = {
 	__requireCount = __requireCount,
 	__warns = __warns,
 	Config = Config,
+	FruitSkillInfo = FruitSkillInfo,
 	Player = Player,
 	PlayerRef = nil,
 	ReplicatedStorage = ReplicatedStorage,
